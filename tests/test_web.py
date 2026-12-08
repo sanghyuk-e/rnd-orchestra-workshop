@@ -105,7 +105,8 @@ def test_status_shows_both_programs_and_nothing_private(running, fake_tools):
 
 
 def test_a_path_typed_by_hand_is_checked_then_remembered(running, fake_tools, tmp_path):
-    status, data = running.request("/api/tool-path", method="POST", body={"tool": "codex", "path": "/no/such/codex"})
+    missing = str(tmp_path / "no" / "such" / "codex")
+    status, data = running.request("/api/tool-path", method="POST", body={"tool": "codex", "path": missing})
     assert status == 400 and "파일이 없습니다" in data["error"]
     other = tmp_path / "elsewhere"
     from conftest import write_fake_tool
@@ -258,3 +259,24 @@ def test_a_stopped_server_does_not_go_on_answering_an_open_connection(running):
     except (OSError, http.client.HTTPException):
         answered = False
     assert not answered
+
+
+def test_a_refused_post_does_not_poison_the_connection_it_came_on(running):
+    """Its unread body used to be parsed as the next request: 501, on a GET."""
+    import http.client
+
+    conn = http.client.HTTPConnection("127.0.0.1", running.app.port, timeout=5)
+    conn.request("POST", "/api/recheck", body=b'{"tool":"codex"}',
+                 headers={"Content-Type": "application/json", "X-Workshop-Token": "an-old-token"})
+    reply = conn.getresponse()
+    reply.read()
+    assert reply.status == 403
+    conn.request("GET", "/api/session")
+    reply = conn.getresponse()
+    assert reply.status == 200 and b"token" in reply.read()
+    conn.close()
+
+
+def test_a_body_too_large_to_read_ends_the_connection(running):
+    status, _ = running.request("/api/recheck", method="POST", body={"pad": "x" * (web.MAX_BODY + 10)})
+    assert status == 400

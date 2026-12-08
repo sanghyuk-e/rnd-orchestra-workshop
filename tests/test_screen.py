@@ -113,7 +113,7 @@ def test_a_program_that_is_not_installed_offers_a_path_box(page, fake_tools, tmp
     page.get_by_test_id("badge-codex").get_by_text("설치가 필요합니다").wait_for()
     assert not page.get_by_test_id("login-codex").is_visible()
     page.get_by_test_id("details-codex").locator("summary").click()
-    page.get_by_test_id("manual-codex").fill("/no/such/place/codex")
+    page.get_by_test_id("manual-codex").fill(str(tmp_path / "no" / "such" / "place" / "codex"))
     page.get_by_test_id("manual-save-codex").click()
     page.get_by_test_id("error-codex").get_by_text("그 경로에 파일이 없습니다.").wait_for()
     from conftest import write_fake_tool
@@ -162,3 +162,18 @@ def test_a_page_left_open_notices_the_app_went_away_and_came_back(page, running,
         assert not page.get_by_test_id("error-codex").is_visible()
     finally:
         again.stop()
+
+
+def test_a_button_pressed_with_an_old_token_fetches_the_new_one(page, running):
+    """The app was restarted under an open page, and a button is pressed before the next poll."""
+    page.get_by_test_id("badge-codex").wait_for()
+    with page.expect_response("**/api/status") as seen:
+        pass
+    stale = seen.value.json()
+    # From here on the page's polls keep answering with the old token...
+    page.route("**/api/status", lambda route: route.fulfill(json=stale))
+    running.app.token = "a-new-token-after-a-restart"
+    # ...so this press is refused once, and has to recover by itself.
+    with page.expect_response(lambda r: r.url.endswith("/api/recheck") and r.status == 200):
+        page.get_by_test_id("recheck-codex").click()
+    assert not page.get_by_test_id("error-codex").is_visible()

@@ -212,7 +212,8 @@ class App:
             return
         self.stopping = True
         log.info("stopping: %s", why)
-        self.logins.stop_all()
+        # Running logins are ended in `serve`'s `finally`, the one place every
+        # way out of the server passes through.
         if self._stop is not None:
             threading.Thread(target=self._stop, name="stop", daemon=True).start()
 
@@ -258,11 +259,11 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Referrer-Policy", "no-referrer")
         if content_type.startswith("text/html"):
             self.send_header("Content-Security-Policy", _CSP)
-        if self.server.app.stopping or self.path.startswith("/api/shutdown"):
+        if self.server.app.stopping or self.path.startswith("/api/shutdown") or getattr(self, "_drop", False):
             # A browser keeps its connection open and this thread would go on
-            # answering on it after the server has stopped listening.
+            # answering on it after the server has stopped listening. (The
+            # base class ends the connection when it sees this header go out.)
             self.send_header("Connection", "close")
-            self.close_connection = True
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(body)
@@ -290,8 +291,12 @@ class Handler(BaseHTTPRequestHandler):
         try:
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
+            self._drop = True
             return None
         if length < 0 or length > MAX_BODY:
+            # Not read, so whatever follows on this connection is not a
+            # request: end it with the answer.
+            self._drop = True
             return None
         raw = self.rfile.read(length) if length else b"{}"
         try:
@@ -333,12 +338,17 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:  # noqa: N802
         app = self.server.app
+        # Read before anything is refused. A browser reuses its connection, and
+        # a body left unread is taken for the start of its next request: a
+        # press refused for an old token was followed by "501 Unsupported
+        # method ('{"tool":"codex"}GET')", so the page could not fetch the new
+        # token either.
+        data = self._body()
         if not self._own_host() or not self._own_origin():
             return self._refuse(HTTPStatus.FORBIDDEN, "이 주소로는 열 수 없습니다.")
         sent = self.headers.get("X-Workshop-Token") or ""
         if not secrets.compare_digest(sent, app.token):
             return self._refuse(HTTPStatus.FORBIDDEN, "화면을 새로 고친 뒤 다시 해 주십시오.")
-        data = self._body()
         if data is None:
             return self._refuse(HTTPStatus.BAD_REQUEST, "요청을 읽지 못했습니다.")
         app.idle.touch()
