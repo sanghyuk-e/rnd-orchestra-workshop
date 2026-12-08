@@ -1,0 +1,260 @@
+"""The local server: where it listens, who may talk to it, what it will do."""
+
+from __future__ import annotations
+
+import json
+import socket
+
+from workshop import paths, procs, web
+
+from conftest import wait_until
+
+
+def test_the_server_listens_on_loopback_only(running):
+    assert running.server.server_address[0] == "127.0.0.1"
+
+
+def test_the_base_port_is_not_one_the_research_edition_or_a_login_uses():
+    span = range(web.BASE_PORT, web.BASE_PORT + web.PORT_TRIES)
+    for taken in (2024, 3000, 1455, 1457):
+        assert taken not in span
+
+
+def test_a_busy_port_is_skipped_for_the_next_free_one(app_home):
+    """Three in a row are held by somebody else: the fourth is ours."""
+    held = []
+    start = None
+    for candidate in range(47300, 47900, 10):
+        if not any(procs.port_busy(candidate + i) for i in range(5)):
+            start = candidate
+            break
+    assert start is not None
+    try:
+        for offset in range(3):
+            sock = socket.socket()
+            sock.bind(("127.0.0.1", start + offset))
+            sock.listen(1)
+            held.append(sock)
+        server = web.bind(web.App(app_home), start=start, tries=5)
+        try:
+            assert server.server_address[1] == start + 3
+        finally:
+            server.server_close()
+    finally:
+        for sock in held:
+            sock.close()
+
+
+def test_no_free_port_is_an_error_not_a_second_server_on_a_taken_one(app_home):
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    sock.listen(1)
+    port = sock.getsockname()[1]
+    try:
+        try:
+            web.bind(web.App(app_home), start=port, tries=1)
+        except OSError:
+            pass
+        else:
+            raise AssertionError("bound a port that was in use")
+    finally:
+        sock.close()
+
+
+def test_the_page_and_its_files_are_served(running):
+    status, body = running.request("/")
+    assert status == 200 and "준비".encode() in body
+    for path in ("/static/app.js", "/static/style.css", "/static/icon.png"):
+        assert running.request(path)[0] == 200, path
+    assert running.request("/static/../web.py")[0] == 404
+    assert running.request("/nope")[0] == 404
+
+
+def test_another_sites_name_pointed_at_us_is_refused(running):
+    """DNS rebinding: the request reaches 127.0.0.1 with somebody else's Host."""
+    status, _ = running.request("/api/status", headers={"Host": "evil.example:4729"})
+    assert status == 403
+    status, _ = running.request("/", headers={"Host": "evil.example"})
+    assert status == 403
+
+
+def test_a_post_needs_the_token_the_page_read(running):
+    status, _ = running.request("/api/recheck", method="POST", token=False)
+    assert status == 403
+    status, _ = running.request("/api/recheck", method="POST", headers={"X-Workshop-Token": "guess"})
+    assert status == 403
+    assert running.request("/api/recheck", method="POST")[0] == 200
+
+
+def test_a_post_from_another_origin_is_refused_even_with_the_token(running):
+    status, _ = running.request("/api/recheck", method="POST", headers={"Origin": "https://evil.example"})
+    assert status == 403
+
+
+def test_status_shows_both_programs_and_nothing_private(running, fake_tools):
+    fake_tools.set(codex="ok", claude="out")
+    status, data = running.request("/api/status")
+    assert status == 200
+    assert data["tools"]["codex"]["login"]["usable"] is True
+    assert data["tools"]["codex"]["version"] == "0.154.0"
+    assert data["tools"]["claude"]["login"]["state"] == "out"
+    assert data["tools"]["claude"]["version"] == "2.1.333"
+    assert data["ready"] is True
+    text = json.dumps(data, ensure_ascii=False)
+    assert "example.com" not in text and "sk-" not in text
+
+
+def test_a_path_typed_by_hand_is_checked_then_remembered(running, fake_tools, tmp_path):
+    status, data = running.request("/api/tool-path", method="POST", body={"tool": "codex", "path": "/no/such/codex"})
+    assert status == 400 and "파일이 없습니다" in data["error"]
+    other = tmp_path / "elsewhere"
+    from conftest import write_fake_tool
+
+    typed = write_fake_tool(other, "codex")
+    assert running.request("/api/tool-path", method="POST", body={"tool": "codex", "path": str(typed)})[0] == 200
+    _, data = running.request("/api/status")
+    assert data["tools"]["codex"]["path"] == str(typed)
+    assert data["tools"]["codex"]["source"] == "manual"
+    saved = json.loads((paths.state_dir(running.app.home) / "settings.json").read_text(encoding="utf-8"))
+    assert saved["tool_paths"]["codex"] == str(typed)
+    # Saved empty: back to finding it.
+    assert running.request("/api/tool-path", method="POST", body={"tool": "codex", "path": ""})[0] == 200
+    _, data = running.request("/api/status")
+    assert data["tools"]["codex"]["path"] == str(fake_tools.paths["codex"])
+
+
+def test_codex_login_shows_the_vendor_address_and_ends_by_itself(running, fake_tools):
+    assert running.request("/api/login", method="POST", body={"tool": "codex"})[0] == 200
+
+    def job():
+        return running.request("/api/status")[1]["tools"]["codex"]["job"]
+
+    assert wait_until(lambda: (job() or {}).get("url", "").startswith("https://auth.openai.com/"))
+    assert job()["running"] and running.app.busy()
+    fake_tools.finish_codex_login()
+    assert wait_until(lambda: job()["state"] == "done")
+    _, data = running.request("/api/status")
+    assert data["tools"]["codex"]["login"]["usable"], "the cached 'logged out' must not outlive the login"
+    assert not running.app.busy()
+
+
+def test_claude_login_takes_a_pasted_code_and_keeps_it_nowhere(running, fake_tools):
+    assert running.request("/api/login", method="POST", body={"tool": "claude"})[0] == 200
+
+    def job():
+        return running.request("/api/status")[1]["tools"]["claude"]["job"]
+
+    assert wait_until(lambda: (job() or {}).get("wants_code"))
+    assert job()["url"].startswith("https://claude.com/")
+    code = "PASTED-CODE-123#state"
+    assert running.request("/api/login/code", method="POST", body={"tool": "claude", "code": code})[0] == 200
+    assert wait_until(lambda: job()["state"] == "done")
+    assert fake_tools.code_received() == code
+    _, data = running.request("/api/status")
+    assert data["tools"]["claude"]["login"]["usable"]
+    assert code not in json.dumps(data, ensure_ascii=False)
+    for item in paths.state_dir(running.app.home).glob("*"):
+        assert code not in item.read_text(encoding="utf-8", errors="replace")
+
+
+def test_a_login_can_be_cancelled_and_its_process_is_gone(running, fake_tools):
+    running.request("/api/login", method="POST", body={"tool": "codex"})
+    assert wait_until(lambda: running.app.busy())
+    proc = running.app.logins._jobs["codex"].proc
+    assert running.request("/api/login/cancel", method="POST", body={"tool": "codex"})[0] == 200
+    assert wait_until(lambda: proc.poll() is not None)
+    assert not running.app.busy()
+
+
+def test_a_code_with_nothing_waiting_for_it_is_refused(running):
+    status, _ = running.request("/api/login/code", method="POST", body={"tool": "claude", "code": "x"})
+    assert status == 400
+
+
+def test_the_shutdown_button_ends_the_server_and_any_login(running, fake_tools):
+    running.request("/api/login", method="POST", body={"tool": "codex"})
+    assert wait_until(lambda: running.app.busy())
+    proc = running.app.logins._jobs["codex"].proc
+    port = running.app.port
+    assert running.request("/api/shutdown", method="POST")[0] == 200
+    assert wait_until(lambda: not procs.port_busy(port))
+    assert wait_until(lambda: proc.poll() is not None)
+    running.thread.join(timeout=10)
+    assert not running.thread.is_alive()
+
+
+def test_the_watch_thread_switches_the_app_off_when_idle(app_home, fake_tools):
+    """The same rule as test_idle, wired to a real server with a clock we move."""
+    import threading
+
+    now = {"t": 0.0}
+    app = web.App(app_home, clock=lambda: now["t"], env={"PATH": ""}, user_home=fake_tools.user_home)
+    server = web.bind(app)
+    port = app.port
+    thread = threading.Thread(target=web.serve, args=(server, 0.02), daemon=True)
+    thread.start()
+    try:
+        assert procs.port_busy(port)
+        now["t"] = 31 * 60.0
+        assert wait_until(lambda: app.idle._overdue_since is not None)
+        assert procs.port_busy(port), "seen overdue once is not enough"
+        now["t"] += 121.0
+        assert wait_until(lambda: not procs.port_busy(port))
+    finally:
+        app.shutdown("test over")
+        thread.join(timeout=10)
+
+
+def test_a_login_nobody_finishes_is_ended_so_the_app_can_switch_off(app_home, fake_tools):
+    now = {"t": 0.0}
+    app = web.App(app_home, clock=lambda: now["t"], env={"PATH": ""}, user_home=fake_tools.user_home)
+    ok, _ = app.start_login("codex")
+    assert ok and app.busy()
+    proc = app.logins._jobs["codex"].proc
+    try:
+        assert app.watch_tick() is False
+        now["t"] = 10 * 60.0 + 1
+        app.watch_tick()
+        assert wait_until(lambda: proc.poll() is not None)
+        assert app.logins.snapshot("codex")["state"] == "timeout"
+        assert not app.busy()
+    finally:
+        app.logins.stop_all()
+
+
+def test_binding_does_not_look_its_own_name_up(app_home, monkeypatch):
+    """`HTTPServer.server_bind` calls `socket.getfqdn`; on a Mac that took 35 s."""
+    def slow(*_args, **_kwargs):
+        raise AssertionError("the server asked DNS for its own name")
+
+    monkeypatch.setattr(socket, "getfqdn", slow)
+    server = web.bind(web.App(app_home))
+    try:
+        assert server.server_name == "127.0.0.1"
+    finally:
+        server.server_close()
+
+
+def test_the_token_can_be_had_without_waiting_for_the_programs(running):
+    status, data = running.request("/api/session")
+    assert status == 200 and data["token"] == running.app.token
+
+
+def test_a_stopped_server_does_not_go_on_answering_an_open_connection(running):
+    """A browser keeps its connection open; the handler thread must let go of it."""
+    import http.client
+
+    conn = http.client.HTTPConnection("127.0.0.1", running.app.port, timeout=5)
+    conn.request("GET", "/api/ping")
+    assert conn.getresponse().read()
+    conn.request("POST", "/api/shutdown", body=b"{}",
+                 headers={"Content-Type": "application/json", "X-Workshop-Token": running.app.token})
+    reply = conn.getresponse()
+    reply.read()
+    assert reply.getheader("Connection") == "close"
+    try:
+        conn.request("GET", "/api/ping")
+        answered = conn.getresponse().status == 200
+    except (OSError, http.client.HTTPException):
+        answered = False
+    assert not answered
