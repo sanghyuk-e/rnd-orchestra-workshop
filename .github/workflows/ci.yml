@@ -1,0 +1,286 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # The unit tests and the page in a real browser. No AI is called and nobody
+  # logs in anywhere: tests/fake_cli.py stands in for codex and claude.
+  tests:
+    name: tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      # Only what a test *prints*. PYTHONUTF8 is deliberately not set: it would
+      # make every open() UTF-8 and hide the very class of bug a Windows runner
+      # is here to find.
+      PYTHONIOENCODING: utf-8
+      WORKSHOP_REQUIRE_SCREEN: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.13.13"
+      - run: uv sync --frozen
+      - run: uv run playwright install chromium
+      - run: uv run pytest -q -rs
+
+  # The install scripts, for real, on a machine that has never seen the app:
+  # this commit's files, the real downloads, the real official AI programs.
+  # Then the icon is opened, the page is read in a browser, and 끄기 is pressed.
+  install-macos:
+    name: install (macos-latest)
+    runs-on: macos-latest
+    env:
+      WORKSHOP_REF: ${{ github.sha }}
+      APP_HOME: /Users/runner/rnd-orchestra-workshop
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Before - shell profiles, network counter
+        run: |
+          for f in .zshrc .zprofile .zshenv .bash_profile .bashrc .profile; do
+            if [ -e "$HOME/$f" ]; then shasum "$HOME/$f"; else echo "absent  $HOME/$f"; fi
+          done > "$RUNNER_TEMP/profiles.before"
+          cat "$RUNNER_TEMP/profiles.before"
+          netstat -ibn | awk '$3 ~ /Link/ && $1 !~ /^lo/ {sum += $7} END {print sum+0}' > "$RUNNER_TEMP/net.before"
+          test ! -e "$APP_HOME"
+          test ! -e "$HOME/Applications/rnd-orchestra-workshop.app"
+
+      - name: Install (the one-liner's script, bare PATH, both AI programs)
+        run: |
+          # `env -i`: nothing of the runner's own tools -- no node, no python,
+          # no git, no brew -- is on the PATH the installer sees.
+          env -i HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin LANG=ko_KR.UTF-8 \
+            WORKSHOP_REF="$WORKSHOP_REF" WORKSHOP_AI=both WORKSHOP_NO_LAUNCH=1 \
+            /bin/bash < install.sh 2>&1 | tee "$RUNNER_TEMP/install.log"
+
+      - name: After - what it cost, what it touched
+        run: |
+          after=$(netstat -ibn | awk '$3 ~ /Link/ && $1 !~ /^lo/ {sum += $7} END {print sum+0}')
+          received=$(( after - $(cat "$RUNNER_TEMP/net.before") ))
+          "$APP_HOME/.venv/bin/python" tools/ci_report.py "$APP_HOME" "$RUNNER_TEMP/install.log" "$received"
+          for f in .zshrc .zprofile .zshenv .bash_profile .bashrc .profile; do
+            if [ -e "$HOME/$f" ]; then shasum "$HOME/$f"; else echo "absent  $HOME/$f"; fi
+          done > "$RUNNER_TEMP/profiles.after"
+          echo "check: profiles_unchanged"
+          diff "$RUNNER_TEMP/profiles.before" "$RUNNER_TEMP/profiles.after"
+          echo "check: no_quarantine"
+          xattr -r "$HOME/Applications/rnd-orchestra-workshop.app" | tee "$RUNNER_TEMP/xattr.txt"
+          ! grep -q com.apple.quarantine "$RUNNER_TEMP/xattr.txt"
+          echo "check: python_is_the_apps_own"
+          "$APP_HOME/.venv/bin/python" -c "import sys; print(sys.base_prefix); assert sys.base_prefix.startswith('$APP_HOME/python')"
+          echo "check: codex_inside_the_app_folder"
+          ls "$APP_HOME"/tools/codex/*/bin/codex
+          echo "check: claude_where_its_installer_puts_it"
+          ls -l "$HOME/.local/bin/claude"
+
+      - name: Open the icon
+        run: |
+          pgrep -x Terminal && echo "Terminal was already running" || true
+          open "$HOME/Applications/rnd-orchestra-workshop.app"
+          for i in $(seq 1 60); do [ -f "$APP_HOME/state/server.json" ] && break; sleep 1; done
+          cat "$APP_HOME/logs/launch.log" || true
+          cat "$APP_HOME/logs/workshop.log" || true
+          test -f "$APP_HOME/state/server.json"
+          echo "check: no_terminal_window"
+          ! pgrep -x Terminal
+          pgrep -fl "workshop"
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.13.13"
+      - name: Read the page in a browser, press 끄기
+        env:
+          WORKSHOP_INSTALLED_HOME: /Users/runner/rnd-orchestra-workshop
+          WORKSHOP_SHOT: ${{ runner.temp }}/ready-macos.png
+          PYTHONIOENCODING: utf-8
+        run: |
+          uv sync --frozen
+          uv run playwright install chromium
+          uv run pytest -m installed -s -q tests/test_installed_app.py
+
+      - name: Run it again - an update, with the app running and a study in place
+        run: |
+          open "$HOME/Applications/rnd-orchestra-workshop.app"
+          for i in $(seq 1 60); do [ -f "$APP_HOME/state/server.json" ] && break; sleep 1; done
+          test -f "$APP_HOME/state/server.json"
+          echo "a student's work" > "$APP_HOME/studies/mine.txt"
+          touch "$APP_HOME/app/STALE"
+          env -i HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin LANG=ko_KR.UTF-8 \
+            WORKSHOP_REF="$WORKSHOP_REF" WORKSHOP_AI=both WORKSHOP_NO_LAUNCH=1 \
+            /bin/bash < install.sh 2>&1 | tee "$RUNNER_TEMP/update.log"
+          echo "check: update_keeps_studies"
+          grep -q "a student's work" "$APP_HOME/studies/mine.txt"
+          echo "check: update_replaces_app"
+          test ! -e "$APP_HOME/app/STALE"
+          echo "check: update_stops_the_running_app"
+          test ! -e "$APP_HOME/state/server.json"
+          echo "check: update_downloads_nothing_twice"
+          grep -q "이미 있습니다." "$RUNNER_TEMP/update.log"
+          grep -c "이미 설치되어 있습니다" "$RUNNER_TEMP/update.log" | grep -qx 2
+          grep "\[time\]" "$RUNNER_TEMP/update.log"
+
+      - name: Remove it the way the README says
+        run: |
+          rm -rf ~/rnd-orchestra-workshop ~/Applications/rnd-orchestra-workshop.app
+          test ! -e "$APP_HOME"
+          ! pgrep -fl "m workshop"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: install-macos
+          path: |
+            ${{ runner.temp }}/install.log
+            ${{ runner.temp }}/update.log
+            ${{ runner.temp }}/ready-macos.png
+          if-no-files-found: ignore
+
+  install-windows:
+    name: install (windows-latest)
+    runs-on: windows-latest
+    defaults:
+      run:
+        # Windows PowerShell 5.1 -- what a student's machine has -- not pwsh.
+        shell: powershell
+    env:
+      WORKSHOP_REF: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Before - user PATH, network counter
+        run: |
+          $userPath = (Get-ItemProperty -Path 'HKCU:\Environment' -Name Path -ErrorAction SilentlyContinue).Path
+          Set-Content -LiteralPath "$env:RUNNER_TEMP\userpath.before" -Value "$userPath" -Encoding UTF8
+          $bytes = (Get-NetAdapterStatistics | Measure-Object -Property ReceivedBytes -Sum).Sum
+          Set-Content -LiteralPath "$env:RUNNER_TEMP\net.before" -Value "$bytes"
+          if (Test-Path "$env:USERPROFILE\rnd-orchestra-workshop") { throw 'the app folder already exists' }
+          $PSVersionTable.PSVersion
+
+      - name: Install (the one-liner's script piped to iex, bare PATH, both AI programs)
+        run: |
+          # Nothing of the runner's own tools -- no node, no python, no git --
+          # is on the PATH the installer sees.
+          $env:Path = "$env:SystemRoot\System32;$env:SystemRoot;$env:SystemRoot\System32\Wbem;$env:SystemRoot\System32\WindowsPowerShell\v1.0"
+          $env:WORKSHOP_AI = 'both'
+          $env:WORKSHOP_NO_LAUNCH = '1'
+          $script = "$env:GITHUB_WORKSPACE\install.ps1"
+          & powershell -NoProfile -ExecutionPolicy Bypass -Command "Get-Content -Raw -LiteralPath '$script' | Invoke-Expression" | Tee-Object -FilePath "$env:RUNNER_TEMP\install.log"
+          if ($LASTEXITCODE -ne 0) { throw "install.ps1 ended with $LASTEXITCODE" }
+
+      - name: After - what it cost, what it touched
+        run: |
+          $appHome = "$env:USERPROFILE\rnd-orchestra-workshop"
+          $after = (Get-NetAdapterStatistics | Measure-Object -Property ReceivedBytes -Sum).Sum
+          $received = [int64]$after - [int64](Get-Content -LiteralPath "$env:RUNNER_TEMP\net.before")
+          $env:PYTHONUTF8 = '1'
+          & "$appHome\.venv\Scripts\python.exe" tools\ci_report.py $appHome "$env:RUNNER_TEMP\install.log" $received
+          Write-Host 'check: user_path_unchanged'
+          $before = (Get-Content -Raw -LiteralPath "$env:RUNNER_TEMP\userpath.before").Trim()
+          $now = "$((Get-ItemProperty -Path 'HKCU:\Environment' -Name Path -ErrorAction SilentlyContinue).Path)".Trim()
+          if ($before -ne $now) { Write-Host "before: $before"; Write-Host "after:  $now"; throw 'the user PATH was changed' }
+          Write-Host 'check: shortcuts'
+          $shell = New-Object -ComObject WScript.Shell
+          foreach ($folder in @('Desktop', 'Programs')) {
+            $link = Join-Path ([Environment]::GetFolderPath($folder)) 'rnd-orchestra-workshop.lnk'
+            if (-not (Test-Path $link)) { throw "no shortcut: $link" }
+            $s = $shell.CreateShortcut($link)
+            Write-Host "$link -> $($s.TargetPath) $($s.Arguments)"
+            if ($s.TargetPath -ne "$appHome\.venv\Scripts\pythonw.exe") { throw "wrong target: $($s.TargetPath)" }
+            if ($s.Arguments -ne '-m workshop') { throw "wrong arguments: $($s.Arguments)" }
+            if (-not (Test-Path $s.TargetPath)) { throw 'the shortcut points at nothing' }
+          }
+          Write-Host 'check: python_is_the_apps_own'
+          & "$appHome\.venv\Scripts\python.exe" -c "import sys; print(sys.base_prefix); assert sys.base_prefix.lower().startswith(r'$appHome\python'.lower())"
+          if ($LASTEXITCODE -ne 0) { throw 'python came from outside the app folder' }
+          Write-Host 'check: codex_inside_the_app_folder'
+          Get-ChildItem "$appHome\tools\codex\*\bin\codex.exe" | ForEach-Object { $_.FullName }
+          if (-not (Get-ChildItem "$appHome\tools\codex\*\bin\codex.exe")) { throw 'no codex.exe in the app folder' }
+          Write-Host 'check: claude_where_its_installer_puts_it'
+          Get-Item "$env:USERPROFILE\.local\bin\claude.exe" | ForEach-Object { $_.FullName }
+
+      - name: Open the shortcut
+        run: |
+          $appHome = "$env:USERPROFILE\rnd-orchestra-workshop"
+          Start-Process -FilePath (Join-Path ([Environment]::GetFolderPath('Desktop')) 'rnd-orchestra-workshop.lnk')
+          foreach ($i in 1..90) { if (Test-Path "$appHome\state\server.json") { break }; Start-Sleep -Seconds 1 }
+          Get-ChildItem "$appHome\logs" -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "--- $($_.Name)"; Get-Content $_.FullName -Tail 30 }
+          if (-not (Test-Path "$appHome\state\server.json")) { throw 'the shortcut did not start a server' }
+          Write-Host 'check: no_console_window'
+          $procs = Get-CimInstance Win32_Process -Filter "Name='pythonw.exe'"
+          $procs | ForEach-Object { Write-Host "$($_.ProcessId) $($_.CommandLine)" }
+          if (-not $procs) { throw 'the server is not running under pythonw.exe' }
+          $server = Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match '-m workshop' -and $_.Name -eq 'python.exe' }
+          if ($server) { throw 'the server is running under python.exe, which opens a console window' }
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.13.13"
+      - name: Read the page in a browser, press the off button
+        env:
+          PYTHONIOENCODING: utf-8
+          WORKSHOP_SHOT: ${{ runner.temp }}\ready-windows.png
+        run: |
+          $env:WORKSHOP_INSTALLED_HOME = "$env:USERPROFILE\rnd-orchestra-workshop"
+          uv sync --frozen
+          if ($LASTEXITCODE -ne 0) { throw 'uv sync' }
+          uv run playwright install chromium
+          if ($LASTEXITCODE -ne 0) { throw 'playwright install' }
+          uv run pytest -m installed -s -q tests/test_installed_app.py
+          if ($LASTEXITCODE -ne 0) { throw 'the installed app check failed' }
+
+      - name: Run it again - an update, with the app running and a study in place
+        run: |
+          $appHome = "$env:USERPROFILE\rnd-orchestra-workshop"
+          Start-Process -FilePath (Join-Path ([Environment]::GetFolderPath('Desktop')) 'rnd-orchestra-workshop.lnk')
+          foreach ($i in 1..90) { if (Test-Path "$appHome\state\server.json") { break }; Start-Sleep -Seconds 1 }
+          if (-not (Test-Path "$appHome\state\server.json")) { throw 'the shortcut did not start a server' }
+          Set-Content -LiteralPath "$appHome\studies\mine.txt" -Value 'a student work'
+          Set-Content -LiteralPath "$appHome\app\STALE" -Value 'old'
+          $env:Path = "$env:SystemRoot\System32;$env:SystemRoot;$env:SystemRoot\System32\Wbem;$env:SystemRoot\System32\WindowsPowerShell\v1.0"
+          $env:WORKSHOP_AI = 'both'
+          $env:WORKSHOP_NO_LAUNCH = '1'
+          $script = "$env:GITHUB_WORKSPACE\install.ps1"
+          & powershell -NoProfile -ExecutionPolicy Bypass -Command "Get-Content -Raw -LiteralPath '$script' | Invoke-Expression" | Tee-Object -FilePath "$env:RUNNER_TEMP\update.log"
+          if ($LASTEXITCODE -ne 0) { throw "install.ps1 (update) ended with $LASTEXITCODE" }
+          Write-Host 'check: update_keeps_studies'
+          if ((Get-Content -Raw "$appHome\studies\mine.txt").Trim() -ne 'a student work') { throw 'the study was lost' }
+          Write-Host 'check: update_replaces_app'
+          if (Test-Path "$appHome\app\STALE") { throw 'the old app files are still there' }
+          Write-Host 'check: update_stops_the_running_app'
+          if (Test-Path "$appHome\state\server.json") { throw 'the app was still running' }
+          Write-Host 'check: update_downloads_nothing_twice'
+          if (-not (Select-String -LiteralPath "$env:RUNNER_TEMP\update.log" -SimpleMatch 'Already there.')) { throw 'uv was downloaded again' }
+          Select-String -LiteralPath "$env:RUNNER_TEMP\update.log" -SimpleMatch '[time]' | ForEach-Object { $_.Line }
+
+      - name: Remove it the way the README says
+        run: |
+          $appHome = "$env:USERPROFILE\rnd-orchestra-workshop"
+          Remove-Item -Recurse -Force $appHome
+          foreach ($folder in @('Desktop', 'Programs')) {
+            Remove-Item -Force (Join-Path ([Environment]::GetFolderPath($folder)) 'rnd-orchestra-workshop.lnk')
+          }
+          if (Test-Path $appHome) { throw 'the app folder is still there' }
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: install-windows
+          path: |
+            ${{ runner.temp }}\install.log
+            ${{ runner.temp }}\update.log
+            ${{ runner.temp }}\ready-windows.png
+          if-no-files-found: ignore
