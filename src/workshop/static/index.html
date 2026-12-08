@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RnD Orchestra 실습판</title>
+<link rel="icon" href="/static/icon.png">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <img src="/static/icon.png" alt="" width="36" height="36">
+    <div>
+      <h1>RnD Orchestra 실습판</h1>
+      <p class="sub" id="version-line">&nbsp;</p>
+    </div>
+  </div>
+  <button type="button" class="btn quiet" id="shutdown" data-testid="shutdown">끄기</button>
+</header>
+
+<main id="main">
+  <section class="card" id="ready-card" data-testid="ready-card" aria-labelledby="ready-title">
+    <div class="card-head">
+      <h2 id="ready-title">준비</h2>
+      <span class="badge" id="ready-badge" data-testid="ready-badge" data-state="checking">확인하는 중입니다</span>
+    </div>
+    <p class="lead">실습에 사용할 AI 를 확인합니다. 둘 중 하나만 준비되면 됩니다.</p>
+    <div id="tools" class="tools" aria-live="polite"></div>
+    <details class="more">
+      <summary>자세히</summary>
+      <p>이 앱은 컴퓨터에 설치된 AI 프로그램(Codex 또는 Claude Code)을 불러서 사용합니다.
+      로그인은 각 프로그램이 여는 회사의 화면에서 하며, 이 앱은 비밀번호나 로그인 정보를 읽거나 저장하지 않습니다.</p>
+      <p>본인의 계정으로, 본인의 컴퓨터에서 사용해 주십시오.</p>
+    </details>
+  </section>
+
+  <section class="card" id="steps-card" data-testid="steps-card" aria-labelledby="steps-title">
+    <div class="card-head">
+      <h2 id="steps-title">연구 단계</h2>
+      <span class="badge" data-state="later">준비 중입니다</span>
+    </div>
+    <p class="lead">준비가 끝나면 이곳에서 질문을 넣고 연구를 진행합니다. 아래 단계는 다음 업데이트에서 열립니다.</p>
+    <ol class="steps">
+      <li><span class="step-name">질문과 설계</span><span class="step-note">질문을 넣으면 AI 가 연구 설계를 제안합니다.</span></li>
+      <li><span class="step-name">분석 코드 작성과 실행</span><span class="step-note">AI 가 쓴 코드를 이 컴퓨터에서 실행합니다.</span></li>
+      <li><span class="step-name">결과 검토</span><span class="step-note">결과를 보고 그대로 정리할지, 방법을 바꿀지 정합니다.</span></li>
+      <li><span class="step-name">정리</span><span class="step-note">결과를 짧은 글로 정리합니다.</span></li>
+    </ol>
+  </section>
+
+  <section class="card" id="off-card" data-testid="off-card" aria-labelledby="off-title">
+    <div class="card-head"><h2 id="off-title">끄기와 지우기</h2></div>
+    <p class="lead">오른쪽 위의 「끄기」를 누르면 앱이 꺼집니다. 창만 닫아도 <span id="idle-minutes">30</span>분 뒤에 스스로 꺼집니다.</p>
+    <details class="more" data-testid="uninstall">
+      <summary>자세히</summary>
+      <p>앱을 지우려면 먼저 「끄기」를 누른 뒤, 아래의 앱 폴더와 아이콘을 지우면 됩니다. 직접 만든 연구도 앱 폴더 안에 있으므로, 남기고 싶은 연구는 먼저 다른 곳으로 옮겨 주십시오.</p>
+      <dl class="facts">
+        <dt>앱 폴더</dt><dd id="path-home" class="mono">&nbsp;</dd>
+        <dt>아이콘</dt><dd id="path-icons" class="mono">&nbsp;</dd>
+        <dt>연구가 저장되는 곳</dt><dd id="path-studies" class="mono">&nbsp;</dd>
+        <dt>기록 파일</dt><dd id="path-logs" class="mono">&nbsp;</dd>
+      </dl>
+    </details>
+  </section>
+</main>
+
+<section class="card gone" id="gone" data-testid="gone" hidden>
+  <h2 id="gone-title">앱을 껐습니다</h2>
+  <p id="gone-text">이 창은 닫으셔도 됩니다. 다시 켜려면 아이콘을 눌러 주십시오.</p>
+</section>
+
+<script src="/static/app.js"></script>
+</body>
+</html>
