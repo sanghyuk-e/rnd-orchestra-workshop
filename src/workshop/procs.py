@@ -149,7 +149,25 @@ def pid_alive(pid: object) -> bool:
 
 
 def port_busy(port: int, host: str = "127.0.0.1") -> bool:
-    """Whether something is already listening on ``port``."""
+    """Whether something is already listening on ``port``.
+
+    macOS refuses a connection to a closed port at once. Windows does not: it
+    tries again for about two seconds, so the question costs the whole timeout
+    for every port nobody is on -- and every start of the app asks twenty.
+    Measured on a Windows runner: 8 seconds to learn that nothing was running.
+    There the question is asked the other way round, by trying to *take* the
+    port exclusively, which is answered at once.
+    """
+    if IS_WINDOWS:  # pragma: no cover - runs on Windows
+        with socket.socket() as sock:
+            # Exclusive, so another program's SO_REUSEADDR cannot let this bind
+            # succeed on a port that is in use.
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            try:
+                sock.bind((host, port))
+            except OSError:
+                return True
+            return False
     with socket.socket() as sock:
         sock.settimeout(0.4)
         return sock.connect_ex((host, port)) == 0
