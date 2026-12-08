@@ -284,3 +284,58 @@ jobs:
             ${{ runner.temp }}\update.log
             ${{ runner.temp }}\ready-windows.png
           if-no-files-found: ignore
+
+  # A Windows account with a Korean name has a Korean home folder, and a path
+  # like that is where an install written on an English machine breaks. The
+  # runner's own account cannot be renamed, so the app folder is put under a
+  # folder with a Korean name and a space in it: uv, Python, the virtual
+  # environment, pythonw and the shortcut all have to carry that path.
+  install-windows-korean-path:
+    name: install (windows-latest, Korean folder name)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: powershell
+    env:
+      WORKSHOP_REF: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install, open the shortcut, stop
+        run: |
+          # Built from character codes: this step's script file is read by
+          # PowerShell 5.1, which would not read Korean letters written here.
+          $korean = -join ([char]0xD55C, [char]0xAE00, ' ', [char]0xC0AC, [char]0xC6A9, [char]0xC790)
+          $appHome = Join-Path (Join-Path $env:USERPROFILE $korean) 'rnd-orchestra-workshop'
+          $env:WORKSHOP_HOME = $appHome
+          $env:WORKSHOP_AI = 'none'
+          $env:WORKSHOP_NO_LAUNCH = '1'
+          $env:Path = "$env:SystemRoot\System32;$env:SystemRoot;$env:SystemRoot\System32\Wbem;$env:SystemRoot\System32\WindowsPowerShell\v1.0"
+          $script = "$env:GITHUB_WORKSPACE\install.ps1"
+          & powershell -NoProfile -ExecutionPolicy Bypass -Command "Get-Content -Raw -LiteralPath '$script' | Invoke-Expression"
+          if ($LASTEXITCODE -ne 0) { throw "install.ps1 ended with $LASTEXITCODE" }
+          Remove-Item Env:\WORKSHOP_HOME
+
+          Write-Host 'check: korean_path_shortcut'
+          $link = Join-Path ([Environment]::GetFolderPath('Desktop')) 'rnd-orchestra-workshop.lnk'
+          $s = (New-Object -ComObject WScript.Shell).CreateShortcut($link)
+          if ($s.TargetPath -ne "$appHome\.venv\Scripts\pythonw.exe") { throw "wrong target: $($s.TargetPath)" }
+          if ($s.WorkingDirectory -ne $appHome) { throw "wrong folder: $($s.WorkingDirectory)" }
+
+          # No WORKSHOP_HOME from here on: the shortcut cannot carry one, so
+          # the app has to find its own folder from where its python lives.
+          Write-Host 'check: korean_path_starts_from_the_shortcut'
+          Start-Process -FilePath $link
+          foreach ($i in 1..90) { if (Test-Path -LiteralPath "$appHome\state\server.json") { break }; Start-Sleep -Seconds 1 }
+          Get-ChildItem -LiteralPath "$appHome\logs" -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "--- $($_.Name)"; Get-Content -LiteralPath $_.FullName -Tail 20 -Encoding UTF8 }
+          if (-not (Test-Path -LiteralPath "$appHome\state\server.json")) { throw 'the shortcut did not start a server' }
+          $state = Get-Content -Raw -LiteralPath "$appHome\state\server.json" -Encoding UTF8 | ConvertFrom-Json
+          $page = Invoke-WebRequest -UseBasicParsing -Uri "http://127.0.0.1:$($state.port)/"
+          if ($page.StatusCode -ne 200) { throw 'the page did not answer' }
+          $ping = Invoke-RestMethod -Uri "http://127.0.0.1:$($state.port)/api/ping"
+          if ($ping.home -ne $appHome) { throw "the app thinks its folder is $($ping.home)" }
+
+          Write-Host 'check: korean_path_stops'
+          $env:PYTHONUTF8 = '1'
+          & "$appHome\.venv\Scripts\python.exe" -m workshop --stop
+          if ($LASTEXITCODE -ne 0) { throw 'the app did not stop' }
+          if (Test-Path -LiteralPath "$appHome\state\server.json") { throw 'the state file is still there' }
