@@ -1,0 +1,46 @@
+[project]
+name = "rnd-orchestra-workshop"
+version = "0.1.0"
+description = "A hands-on workshop edition: one small local web page that walks a student through an AI-assisted study on synthetic data."
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    # The app itself. Used from the next bundle on (the AI's replies are
+    # validated against schemas); installed now so that install size and time
+    # are measured on what students will really download.
+    "pydantic>=2.9.0",
+    # What an analysis script may import. Not imported by the app. Kept to
+    # libraries that open files through python's own `open`: nothing here may
+    # bring in lxml, cffi, pyarrow or another C reader of files
+    # (tests/test_dependencies.py holds the lock file to that).
+    "numpy>=2.1",
+    "pandas>=2.2",
+    "scipy>=1.14",
+    "scikit-learn>=1.5",
+    "statsmodels>=0.14",
+    "lifelines>=0.30",
+    "matplotlib>=3.9",
+    "tabulate>=0.9",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3.0",
+    "playwright>=1.49",
+]
+
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/workshop"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "screen: drives the page in a real browser (playwright, dev dependency)",
+    "install: runs install.sh for real into a temporary HOME (downloads ~300 MB)",
+    "installed: checks an app that an install script already put on this machine (CI)",
+]
+addopts = "-m 'not install and not installed'"

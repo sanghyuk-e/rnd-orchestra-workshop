@@ -1,0 +1,7 @@
+# One line ending everywhere. A shell script checked out with CRLF fails with a
+# "bad interpreter" naming a character nobody can see, and install.ps1 is read
+# over HTTP as well as from disk, so it must be the same bytes in both places.
+* text=auto eol=lf
+*.png binary
+*.ico binary
+*.icns binary

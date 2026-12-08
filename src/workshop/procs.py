@@ -1,0 +1,192 @@
+"""What macOS and Windows do differently to a process, written once.
+
+Copied and trimmed from rnd-orchestra `src/research_orchestrator/procs.py` @ 2a489fc
+(process groups, killing a tree, pid liveness, the browser, UTF-8). The two
+repositories do not import each other; this copy is changed here on its own.
+
+The branch lives in one file because the Windows failures are the silent kind:
+``start_new_session=True`` is accepted and ignored there, ``signal.SIGKILL``
+does not exist, and ``os.kill(pid, 0)`` -- the usual POSIX liveness probe --
+sends Ctrl-C to (or terminates) the process it was asking about.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import os
+import signal
+import socket
+import subprocess
+import sys
+from collections.abc import Sequence
+
+IS_WINDOWS = sys.platform == "win32"
+IS_MACOS = sys.platform == "darwin"
+
+#: How long a signalled process is given before the next, harder signal.
+KILL_GRACE_S = 5
+
+#: `subprocess.CREATE_NEW_PROCESS_GROUP` and `CREATE_NO_WINDOW`, spelled out
+#: because the constants are only defined on Windows and this file is read on
+#: both.
+CREATE_NEW_PROCESS_GROUP = 0x00000200
+CREATE_NO_WINDOW = 0x08000000
+
+#: What `subprocess.run(text=True)` needs said out loud. Without it the parent
+#: decodes a child in the *locale's* encoding -- cp949 on a Korean Windows --
+#: so a child printing UTF-8 comes back mangled or raises.
+TEXT_IO: dict = {"encoding": "utf-8", "errors": "replace"}
+
+#: What every python child of ours is started with.
+UTF8_ENV: dict = {"PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
+
+
+def runnable_suffixes(pathext: str | None = None) -> tuple[str, ...]:
+    """What Windows itself will execute, from ``PATHEXT``, in its own order.
+
+    `;` and not `os.pathsep`: PATHEXT is a Windows variable and uses `;`
+    whatever platform this happens to be read on (a test, for one).
+    """
+    raw = pathext if pathext is not None else os.environ.get("PATHEXT")
+    raw = raw or ".COM;.EXE;.BAT;.CMD"
+    out: list[str] = []
+    for ext in raw.split(";"):
+        ext = ext.strip().lower()
+        if ext and ext not in out:
+            out.append(ext)
+    return tuple(out)
+
+
+def child_kwargs(platform: str = sys.platform) -> dict:
+    """`subprocess` keyword arguments for a child we may have to kill whole.
+
+    Its own process group, so its grandchildren go with it -- and on Windows
+    no console window. The app is started by ``pythonw.exe``, which has no
+    console of its own, so without ``CREATE_NO_WINDOW`` every console program
+    it starts flashes a black window over the student's browser.
+    """
+    if platform == "win32":
+        return {"creationflags": CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW}
+    return {"start_new_session": True}
+
+
+def kill_tree(proc: subprocess.Popen, grace: float = KILL_GRACE_S) -> None:
+    """End ``proc`` and everything it started.
+
+    POSIX: signal the process group, then the process, escalating SIGTERM ->
+    SIGKILL. Windows: ``taskkill /T /F``, which is the only thing that reaches
+    a grandchild -- `Popen.terminate` is `TerminateProcess`, which does not.
+    """
+    if proc.poll() is not None:
+        return
+    if IS_WINDOWS:  # pragma: no cover - runs on Windows
+        _taskkill(proc.pid)
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            proc.wait(timeout=grace)
+        if proc.poll() is None:
+            with contextlib.suppress(OSError):
+                proc.kill()
+        return
+
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        if proc.poll() is not None:
+            return
+        try:
+            os.killpg(os.getpgid(proc.pid), sig)
+        except (OSError, AttributeError):  # no group, or already gone
+            try:
+                proc.send_signal(sig)
+            except OSError:
+                return
+        try:
+            proc.wait(timeout=grace)
+            return
+        except subprocess.TimeoutExpired:
+            continue
+
+
+def _taskkill(pid: int) -> None:  # pragma: no cover - runs on Windows
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        subprocess.run(
+            ["taskkill", "/PID", str(pid), "/T", "/F"],
+            capture_output=True,
+            check=False,
+            timeout=20,
+            creationflags=CREATE_NO_WINDOW,
+        )
+
+
+def pid_alive(pid: object) -> bool:
+    """Whether ``pid`` is a running process.
+
+    Never `os.kill(pid, 0)` on Windows: signal 0 there is ``CTRL_C_EVENT``.
+    """
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return False
+    if IS_WINDOWS:  # pragma: no cover - runs on Windows
+        import ctypes
+
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        STILL_ACTIVE = 259
+        kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+        handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        if not handle:
+            return False
+        try:
+            code = ctypes.c_ulong()
+            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                return False
+            return code.value == STILL_ACTIVE
+        finally:
+            kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def port_busy(port: int, host: str = "127.0.0.1") -> bool:
+    """Whether something is already listening on ``port``."""
+    with socket.socket() as sock:
+        sock.settimeout(0.4)
+        return sock.connect_ex((host, port)) == 0
+
+
+def open_browser(url: str) -> bool:
+    """Open ``url`` in the student's browser. False when nothing could."""
+    import webbrowser
+
+    if IS_MACOS:
+        # By full path: an app started from an icon has no shell PATH to find
+        # `open` on, and python's own macOS opener goes through `osascript`.
+        opener: Sequence[str] = ["/usr/bin/open", url]
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            done = subprocess.run(list(opener), check=False, capture_output=True, timeout=10)
+            if done.returncode == 0:
+                return True
+    with contextlib.suppress(Exception):
+        if webbrowser.open(url):
+            return True
+    return False
+
+
+def utf8_stdio() -> None:
+    """Make *this* process's stdout and stderr UTF-8, where it has any.
+
+    On a Korean Windows the console is cp949 and on an English one cp437, so
+    the first Korean word (or the first ``✓``) a script prints is a
+    ``UnicodeEncodeError``. ``errors="replace"`` because a program that dies
+    while reporting is worse than one that reports a ``?``. Under
+    ``pythonw.exe`` the streams are ``None`` and there is nothing to do.
+    """
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is None:
+            continue
+        try:
+            reconfigure(encoding="utf-8", errors="replace")
+        except (OSError, ValueError):  # pragma: no cover - a closed stream
+            pass
