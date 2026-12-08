@@ -361,51 +361,123 @@ def _ps_quote(text: str) -> str:
     return "'" + text.replace("'", "''") + "'"
 
 
+#: C# for the shortcut, compiled by PowerShell's Add-Type. `IShellLinkW` is
+#: the Unicode interface; the scripting object everybody reaches for first
+#: (`WScript.Shell`) converts every path to the machine's ANSI code page and
+#: fails -- "Value does not fall within the expected range" -- on a path it
+#: cannot spell there. Measured on an English Windows runner with the app
+#: under a folder named in Korean: no shortcut, so no way in.
+_SHELL_LINK_CS = r"""
+using System;
+using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.ComTypes;
+using System.Text;
+public static class WorkshopLink {
+  [ComImport, Guid("00021401-0000-0000-C000-000000000046")]
+  class ShellLink {}
+  [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("000214F9-0000-0000-C000-000000000046")]
+  interface IShellLinkW {
+    void GetPath([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder file, int cch, IntPtr pfd, int flags);
+    void GetIDList(out IntPtr ppidl);
+    void SetIDList(IntPtr pidl);
+    void GetDescription([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder name, int cch);
+    void SetDescription([MarshalAs(UnmanagedType.LPWStr)] string name);
+    void GetWorkingDirectory([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder dir, int cch);
+    void SetWorkingDirectory([MarshalAs(UnmanagedType.LPWStr)] string dir);
+    void GetArguments([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder args, int cch);
+    void SetArguments([MarshalAs(UnmanagedType.LPWStr)] string args);
+    void GetHotkey(out short hotkey);
+    void SetHotkey(short hotkey);
+    void GetShowCmd(out int show);
+    void SetShowCmd(int show);
+    void GetIconLocation([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder icon, int cch, out int index);
+    void SetIconLocation([MarshalAs(UnmanagedType.LPWStr)] string icon, int index);
+    void SetRelativePath([MarshalAs(UnmanagedType.LPWStr)] string rel, int reserved);
+    void Resolve(IntPtr hwnd, int flags);
+    void SetPath([MarshalAs(UnmanagedType.LPWStr)] string file);
+  }
+  public static void Write(string link, string target, string args, string dir, string icon, string desc) {
+    IShellLinkW shortcut = (IShellLinkW)new ShellLink();
+    shortcut.SetPath(target);
+    shortcut.SetArguments(args);
+    shortcut.SetWorkingDirectory(dir);
+    shortcut.SetIconLocation(icon, 0);
+    shortcut.SetDescription(desc);
+    ((IPersistFile)shortcut).Save(link, true);
+  }
+}
+"""
+
+
 def windows_shortcut_script(app_home: Path) -> str:
     """PowerShell that writes the desktop and Start-menu shortcuts.
 
     The target is ``pythonw.exe``, which opens no console window. The desktop
     is *asked for*: on a machine signed into a Microsoft account it is usually
-    inside OneDrive, not ``%USERPROFILE%\\Desktop``.
+    inside OneDrive, not ``%USERPROFILE%\\Desktop``. The link is written
+    through ``IShellLinkW`` so that a home folder named in Korean works
+    whatever the machine's code page; ``WScript.Shell`` is only the fallback
+    for a machine that will not compile the few lines of C#.
     """
     target = paths.venv_python(app_home, "win32", windowed=True)
     icon = app_home / "app" / "src" / "workshop" / "assets" / "icon.ico"
-    return (
-        "$ErrorActionPreference='Stop';"
-        "[Console]::OutputEncoding=[Text.Encoding]::UTF8;"
-        "try {"
-        "  $shell=New-Object -ComObject WScript.Shell;"
-        "  foreach ($folder in @('Desktop','Programs')) {"
-        "    $dir=[Environment]::GetFolderPath($folder);"
-        "    if (-not $dir) { throw ('no ' + $folder + ' folder') }"
-        "    if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }"
-        f"    $link=Join-Path $dir {_ps_quote(ICON_NAME + '.lnk')};"
-        "    $s=$shell.CreateShortcut($link);"
-        f"    $s.TargetPath={_ps_quote(str(target))};"
-        "    $s.Arguments='-m workshop';"
-        f"    $s.WorkingDirectory={_ps_quote(str(app_home))};"
-        f"    $s.IconLocation={_ps_quote(str(icon) + ',0')};"
-        f"    $s.Description={_ps_quote('RnD Orchestra workshop')};"
-        "    $s.Save();"
-        "    if (-not (Test-Path $link)) { throw ('not written: ' + $link) }"
-        "    Write-Output ('LINK=' + $link)"
-        "  }"
-        "} catch { Write-Output ('ERR=' + $_.Exception.Message); exit 1 }"
-    )
+    return "\n".join([
+        "$ErrorActionPreference = 'Stop'",
+        "[Console]::OutputEncoding = [Text.Encoding]::UTF8",
+        f"$target = {_ps_quote(str(target))}",
+        "$arguments = '-m workshop'",
+        f"$folder = {_ps_quote(str(app_home))}",
+        f"$icon = {_ps_quote(str(icon))}",
+        "$description = 'RnD Orchestra workshop'",
+        "$unicode = $true",
+        "try { Add-Type -TypeDefinition @'" + _SHELL_LINK_CS + "'@ } catch { $unicode = $false }",
+        "try {",
+        "  foreach ($place in @('Desktop','Programs')) {",
+        "    $dir = [Environment]::GetFolderPath($place)",
+        "    if (-not $dir) { throw ('no ' + $place + ' folder') }",
+        "    if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }",
+        f"    $link = Join-Path $dir {_ps_quote(ICON_NAME + '.lnk')}",
+        "    if ($unicode) {",
+        "      [WorkshopLink]::Write($link, $target, $arguments, $folder, $icon, $description)",
+        "    } else {",
+        "      $s = (New-Object -ComObject WScript.Shell).CreateShortcut($link)",
+        "      $s.TargetPath = $target",
+        "      $s.Arguments = $arguments",
+        "      $s.WorkingDirectory = $folder",
+        "      $s.IconLocation = ($icon + ',0')",
+        "      $s.Description = $description",
+        "      $s.Save()",
+        "    }",
+        "    if (-not (Test-Path -LiteralPath $link)) { throw ('not written: ' + $link) }",
+        "    Write-Output ('LINK=' + $link)",
+        "  }",
+        "} catch { Write-Output ('ERR=' + $_.Exception.Message); exit 1 }",
+        "",
+    ])
 
 
 def make_windows_shortcuts(app_home: Path) -> tuple[list[str], str]:  # pragma: no cover - runs on Windows
+    # A file rather than `-Command`: the script holds C# with quotes of its
+    # own. With a byte-order mark, which is what makes Windows PowerShell 5.1
+    # read it as UTF-8 -- the paths in it may be Korean.
+    script = paths.state_dir(app_home) / "make-shortcuts.ps1"
+    script.parent.mkdir(parents=True, exist_ok=True)
+    script.write_text(windows_shortcut_script(app_home), encoding="utf-8-sig", newline="\r\n")
     try:
         done = subprocess.run(
-            ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command",
-             windows_shortcut_script(app_home)],
-            capture_output=True, check=False, timeout=60, **procs.TEXT_IO,
+            ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)],
+            capture_output=True, check=False, timeout=120, **procs.TEXT_IO,
         )
     except (OSError, subprocess.SubprocessError) as exc:
         return [], str(exc)
+    finally:
+        with contextlib.suppress(OSError):
+            script.unlink()
     links = [line[5:].strip() for line in done.stdout.splitlines() if line.startswith("LINK=")]
     errors = [line[4:].strip() for line in done.stdout.splitlines() if line.startswith("ERR=")]
-    return links, "; ".join(errors) or (done.stderr.strip() if done.returncode else "")
+    if done.returncode != 0 or not links:
+        return [], "; ".join(errors) or done.stderr.strip() or f"powershell ended with {done.returncode}"
+    return links, ""
 
 
 def make_icons(app_home: Path, platform: str = sys.platform, user_home: Path | None = None) -> tuple[list[str], str]:
@@ -469,6 +541,7 @@ def main(argv: list[str] | None = None) -> int:
         say("  지금은 설치하지 않습니다. 설치 명령을 다시 실행하면 고를 수 있습니다.")
 
     icons: list[str] = previous_icons(app_home)
+    icon_problem = ""
     if args.dry_run:
         say("아이콘을 만듭니다 (지금은 미리 보기라 만들지 않습니다).")
     elif not args.no_icons:
@@ -479,13 +552,20 @@ def main(argv: list[str] | None = None) -> int:
             for item in made:
                 say(f"  {item}")
         else:
-            say(f"  아이콘을 만들지 못했습니다: {why}")
+            icon_problem = why or "알 수 없는 까닭"
+            say(f"  아이콘을 만들지 못했습니다: {icon_problem}")
     if not args.dry_run:
         app_home.mkdir(parents=True, exist_ok=True)
         paths.studies_dir(app_home).mkdir(exist_ok=True)
         write_record(app_home, icons, choice)
 
     say()
+    if icon_problem:
+        # Without an icon a student has no way in, and "설치를 마쳤습니다" over
+        # that would send them looking for something that is not there.
+        say("앱은 설치했지만 아이콘을 만들지 못했습니다. 이 화면을 진행자에게 보여 주십시오.")
+        say(f"  아이콘 없이 켜기: {paths.venv_python(app_home, sys.platform, windowed=True)} -m workshop")
+        return 1
     say("설치를 마쳤습니다." if not args.dry_run else "미리 보기를 마쳤습니다. 아무것도 바꾸지 않았습니다.")
     if sys.platform == "darwin":
         say(f"  켜기: Finder 의 「응용 프로그램」(홈 폴더 안)에서 {ICON_NAME} 을 엽니다.")

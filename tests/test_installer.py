@@ -244,19 +244,46 @@ def test_remaking_the_app_replaces_the_old_one(app_home, tmp_path):
 def test_the_windows_shortcut_starts_pythonw_with_no_console(tmp_path):
     home = Path("C:/Users/student/rnd-orchestra-workshop")
     script = installer.windows_shortcut_script(home)
-    assert str(paths.venv_python(home, "win32", windowed=True)) in script
-    assert "pythonw.exe" in script and "python.exe'" not in script
-    assert "$s.Arguments='-m workshop'" in script
-    assert "'Desktop','Programs'" in script, "desktop and Start menu"
+    assert f"$target = '{paths.venv_python(home, 'win32', windowed=True)}'" in script
+    assert "pythonw.exe'" in script and "python.exe'" not in script
+    assert "$arguments = '-m workshop'" in script
+    assert "@('Desktop','Programs')" in script, "desktop and Start menu"
     assert "GetFolderPath" in script, "the desktop is asked for (OneDrive), not assumed"
     assert "rnd-orchestra-workshop.lnk" in script
     for forbidden in ("cmd.exe", ".bat", "Set-ExecutionPolicy", "SetEnvironmentVariable", "setx"):
         assert forbidden not in script, forbidden
 
 
+def test_the_windows_shortcut_is_written_through_the_unicode_interface():
+    """`WScript.Shell` cannot spell a Korean home folder on an English Windows."""
+    script = installer.windows_shortcut_script(Path("C:/Users/s/rnd-orchestra-workshop"))
+    assert "IShellLinkW" in script and "000214F9-0000-0000-C000-000000000046" in script
+    assert "[WorkshopLink]::Write($link, $target, $arguments, $folder, $icon, $description)" in script
+    # The interface's methods, in the order Windows declares them: a COM
+    # interface is called by position, so one out of place writes garbage.
+    order = ["GetPath", "GetIDList", "SetIDList", "GetDescription", "SetDescription", "GetWorkingDirectory",
+             "SetWorkingDirectory", "GetArguments", "SetArguments", "GetHotkey", "SetHotkey", "GetShowCmd",
+             "SetShowCmd", "GetIconLocation", "SetIconLocation", "SetRelativePath", "Resolve", "SetPath"]
+    body = script.split("interface IShellLinkW {", 1)[1].split("}", 1)[0]
+    found = [line.split("void ", 1)[1].split("(", 1)[0] for line in body.splitlines() if "void " in line]
+    assert found == order
+    # Used first; the old way is only what is left when C# will not compile.
+    assert script.index("if ($unicode) {") < script.index("WScript.Shell")
+
+
 def test_a_quote_in_a_windows_path_cannot_end_the_string():
     script = installer.windows_shortcut_script(Path("C:/Users/o'brien/rnd-orchestra-workshop"))
     assert "o''brien" in script and "o'brien" not in script.replace("o''brien", "")
+
+
+def test_an_install_that_could_not_make_its_icon_does_not_say_it_finished(app_home, monkeypatch, capsys):
+    monkeypatch.setattr(installer, "make_icons", lambda *_a, **_k: ([], "Value does not fall within the expected range."))
+    assert installer.main(["--ai", "none"]) == 1
+    out = capsys.readouterr().out
+    assert "설치를 마쳤습니다." not in out
+    assert "아이콘을 만들지 못했습니다: Value does not fall within the expected range." in out
+    assert "-m workshop" in out, "the way in without an icon"
+    assert (app_home / paths.HOME_MARKER).is_file(), "the folder is still marked as an install"
 
 
 # --- the record ---------------------------------------------------------------------

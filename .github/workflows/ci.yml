@@ -316,10 +316,15 @@ jobs:
           Remove-Item Env:\WORKSHOP_HOME
 
           Write-Host 'check: korean_path_shortcut'
-          $link = Join-Path ([Environment]::GetFolderPath('Desktop')) 'rnd-orchestra-workshop.lnk'
-          $s = (New-Object -ComObject WScript.Shell).CreateShortcut($link)
-          if ($s.TargetPath -ne "$appHome\.venv\Scripts\pythonw.exe") { throw "wrong target: $($s.TargetPath)" }
-          if ($s.WorkingDirectory -ne $appHome) { throw "wrong folder: $($s.WorkingDirectory)" }
+          $desktop = [Environment]::GetFolderPath('Desktop')
+          $link = Join-Path $desktop 'rnd-orchestra-workshop.lnk'
+          if (-not (Test-Path -LiteralPath $link)) { throw 'no shortcut on the desktop' }
+          # Read back through the shell's own Unicode object, not WScript.Shell,
+          # which cannot spell this path on an English machine.
+          $item = (New-Object -ComObject Shell.Application).Namespace($desktop).ParseName('rnd-orchestra-workshop.lnk').GetLink
+          if ($item.Path -ne "$appHome\.venv\Scripts\pythonw.exe") { throw "wrong target: $($item.Path)" }
+          if ($item.WorkingDirectory -ne $appHome) { throw "wrong folder: $($item.WorkingDirectory)" }
+          if ($item.Arguments -ne '-m workshop') { throw "wrong arguments: $($item.Arguments)" }
 
           # No WORKSHOP_HOME from here on: the shortcut cannot carry one, so
           # the app has to find its own folder from where its python lives.
