@@ -29,8 +29,11 @@ def test_no_api_key_reaches_a_child():
 
 def test_path_is_the_programs_folder_then_the_system_default():
     env = {"HOME": "/Users/s", "PATH": "/Users/s/.nvm/bin:/opt/somewhere:/usr/bin"}
-    child = cli_find.child_env("/Users/s/.local/bin/codex", platform="darwin", env=env)
-    assert child["PATH"] == "/Users/s/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+    tool = Path("/Users/s/.local/bin/codex")
+    child = cli_find.child_env(tool, platform="darwin", env=env)
+    # `str(tool.parent)`: this test also runs on Windows, where the same path
+    # is spelled with the other slash.
+    assert child["PATH"].split(":") == [str(tool.parent), "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
 
 
 def test_windows_path_and_the_names_windows_needs():

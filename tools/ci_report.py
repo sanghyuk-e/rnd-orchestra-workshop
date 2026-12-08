@@ -30,7 +30,9 @@ def folder_mb(path: Path) -> float:
 
 def main() -> int:
     home = Path(sys.argv[1]).expanduser()
-    log = Path(sys.argv[2]).read_text(encoding="utf-8", errors="replace")
+    raw = Path(sys.argv[2]).read_bytes()
+    # Windows PowerShell 5.1's Tee-Object writes UTF-16 with a byte-order mark.
+    log = raw.decode("utf-16" if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8", errors="replace")
     received = int(sys.argv[3]) if len(sys.argv) > 3 and sys.argv[3].isdigit() else None
 
     lines = [f"## Install on {platform.system()} {platform.machine()}", ""]

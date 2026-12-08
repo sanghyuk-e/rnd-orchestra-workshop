@@ -36,10 +36,15 @@ def test_a_request_starts_the_thirty_minutes_again():
     watch = IdleWatch(clock)
     clock.advance(IDLE_TIMEOUT_S - 60)
     watch.touch()
-    clock.advance(IDLE_TIMEOUT_S - 60)
+    # Two looks, further apart than the confirmation: without the request
+    # these are "overdue" and then "still overdue", which is a stop.
+    clock.advance(IDLE_TIMEOUT_S - 300)
     assert not watch.should_stop()
-    clock.advance(60)
-    watch.should_stop()
+    clock.advance(CONFIRM_S + 10)
+    assert not watch.should_stop()
+    # ...and thirty minutes after the request it does stop.
+    clock.advance(300)
+    assert not watch.should_stop()
     clock.advance(CONFIRM_S)
     assert watch.should_stop()
 

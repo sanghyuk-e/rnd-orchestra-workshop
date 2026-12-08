@@ -112,12 +112,11 @@ def test_a_path_typed_by_hand_comes_first_and_a_bad_one_is_ignored(tmp_path):
     assert (gone.path, gone.source) == (known, "known")
 
 
-@pytest.mark.parametrize(
-    ("typed", "word"),
-    [("", "입력"), ("codex", "전체 경로"), ("/no/such/codex", "파일이 없습니다")],
-)
-def test_manual_path_problems_are_said_in_words(typed, word):
-    assert word in cli_find.manual_path_problem("codex", typed, platform="darwin")
+def test_manual_path_problems_are_said_in_words(tmp_path):
+    assert "입력" in cli_find.manual_path_problem("codex", "", platform="darwin")
+    assert "전체 경로" in cli_find.manual_path_problem("codex", "codex", platform="darwin")
+    missing = str(tmp_path / "no" / "such" / "codex")
+    assert "파일이 없습니다" in cli_find.manual_path_problem("codex", missing, platform="darwin")
 
 
 def test_manual_path_must_be_the_named_program(tmp_path):

@@ -120,3 +120,12 @@ def test_the_module_starts_as_a_program_and_stops_on_request(app_home):
         if proc.poll() is None:
             proc.kill()
     assert (paths.logs_dir(app_home) / "workshop.log").is_file()
+
+
+def test_looking_for_a_running_app_is_quick_when_there_is_none(app_home):
+    """Every start asks twenty ports. That must not be seconds of the student's wait."""
+    import time
+
+    started = time.monotonic()
+    assert entry.find_running(app_home) is None
+    assert time.monotonic() - started < 2.0
