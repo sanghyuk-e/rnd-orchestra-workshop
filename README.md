@@ -94,4 +94,13 @@ rm -rf ~/rnd-orchestra-workshop ~/Applications/rnd-orchestra-workshop.app
 - **「설치가 필요합니다」 라고 나옵니다.** 설치 한 줄을 다시 실행하고 AI 를 고르면 설치됩니다. 이미 설치해 두었다면 「자세히」 에서 프로그램의 위치를 직접 지정할 수 있습니다.
 - **Windows 에서 보안 경고가 나옵니다.** 회사나 학교가 관리하는 컴퓨터는 프로그램 실행을 막아 둔 경우가 있습니다. 진행자에게 알려 주십시오.
 
+## 실습 자료
+
+실습에서 분석하는 자료는 `data/` 폴더에 있습니다. 컴퓨터가 만든 연습용 자료(5,000명)이며 실제 사람의 자료가 아닙니다. 예시 주제와 설명은 [data/README.md](data/README.md) 에 있습니다.
+
+## 라이선스
+
+- 프로그램 코드: MIT 라이선스 — [LICENSE](LICENSE)
+- `data/` 폴더의 합성 자료: CC BY 4.0 — [data/LICENSE](data/LICENSE)
+
 개발 안내는 [docs/DEV.md](docs/DEV.md) 에 있습니다.
