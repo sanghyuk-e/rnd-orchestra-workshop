@@ -95,8 +95,99 @@ def main() -> int:
         print("\nLogin successful")
         return 0
 
+    if tool == "codex" and args[:1] == ["exec"]:
+        return codex_exec(folder, state, args)
+
+    if tool == "claude" and args == ["--help"]:
+        print("Usage: claude [options] [command] [prompt]\n  -p, --print  Print response and exit")
+        if state.get("claude_help_no_bare"):
+            print("  --no-bare  Read the subscription login even where --bare is the default")
+        return 0
+
+    if tool == "claude" and args[:1] == ["-p"]:
+        return claude_print(folder, state, args)
+
     print(f"fake {tool}: unexpected arguments {args}", file=sys.stderr)
     return 2
+
+
+# --- answering a prompt (no AI: the reply is whatever the test put in fake_state.json) ---
+
+CODEX_USAGE = {"input_tokens": 10453, "cached_input_tokens": 9088, "output_tokens": 5, "reasoning_output_tokens": 0}
+CODEX_LIMIT = ("You've hit your usage limit. Upgrade to Plus to continue using Codex "
+               "(https://chatgpt.com/explore/plus), or try again at 9:00 AM.")
+CLAUDE_LIMIT = "You've hit your session limit · resets 5:20pm (Asia/Seoul)"
+
+
+def _value_after(args: list[str], flag: str) -> str | None:
+    return args[args.index(flag) + 1] if flag in args and args.index(flag) + 1 < len(args) else None
+
+
+def _keep_input(folder: Path, name: str, text: str) -> None:
+    (folder / name).write_text(text, encoding="utf-8")
+
+
+def codex_exec(folder: Path, state: dict, args: list[str]) -> int:
+    prompt = sys.stdin.buffer.read().decode("utf-8")  # the parent writes UTF-8 whatever the locale
+    _keep_input(folder, "codex_stdin.txt", prompt)
+    schema_file = _value_after(args, "--output-schema")
+    if schema_file:
+        _keep_input(folder, "codex_schema.json", Path(schema_file).read_text(encoding="utf-8"))
+    mode = state.get("codex_exec", "ok")
+    reply = json.dumps(state.get("reply", {}), ensure_ascii=False)
+    if mode == "sleep":
+        time.sleep(60)
+    out = [{"type": "thread.started", "thread_id": "fake-thread"}, {"type": "turn.started"}]
+    if mode == "limit":
+        out.append({"type": "error", "message": CODEX_LIMIT})
+        out.append({"type": "turn.failed", "error": {"message": CODEX_LIMIT}})
+        for event in out:
+            print(json.dumps(event))
+        return 1
+    if mode == "login":
+        print("Error: 401 Unauthorized. Please run `codex login`.", file=sys.stderr)
+        return 1
+    if mode == "action":
+        out.append({"type": "item.completed",
+                    "item": {"type": "command_execution", "command": "ls", "status": "completed"}})
+    out.append({"type": "item.completed", "item": {"type": "agent_message", "text": reply}})
+    out.append({"type": "turn.completed", "usage": CODEX_USAGE})
+    for event in out:
+        print(json.dumps(event))  # ASCII: a Windows console encoding cannot print Korean
+    last = _value_after(args, "-o")
+    if last:
+        Path(last).write_text(reply, encoding="utf-8")
+    return 0
+
+
+def claude_print(folder: Path, state: dict, args: list[str]) -> int:
+    prompt = sys.stdin.buffer.read().decode("utf-8")  # the parent writes UTF-8 whatever the locale
+    _keep_input(folder, "claude_stdin.txt", prompt)
+    schema = _value_after(args, "--json-schema")
+    if schema:
+        _keep_input(folder, "claude_schema.json", schema)
+    mode = state.get("claude_p", "ok")
+    reply = state.get("reply", {})
+    usage = {"input_tokens": 12, "cache_creation_input_tokens": 3000, "cache_read_input_tokens": 9000,
+             "output_tokens": 400}
+    result: dict = {"type": "result", "subtype": "success", "is_error": False, "duration_ms": 1200,
+                    "num_turns": 1, "session_id": "fake", "total_cost_usd": 0.01, "usage": usage}
+    if mode == "sleep":
+        time.sleep(60)
+    if mode == "ok":
+        result["result"] = ""
+        result["structured_output"] = reply
+    elif mode == "no_structured":
+        result["result"] = "Here it is:\n```json\n" + json.dumps(reply) + "\n```"
+    elif mode in ("limit", "bare_login", "max_structured"):
+        said = {"limit": CLAUDE_LIMIT, "bare_login": "Invalid API key · Please run /login",
+                "max_structured": ""}[mode]
+        subtype = "error_max_structured_output_retries" if mode == "max_structured" else "error_during_execution"
+        result.update(subtype=subtype, is_error=True, result=said)
+        print(json.dumps(result))
+        return 1
+    print(json.dumps(result))
+    return 0
 
 
 if __name__ == "__main__":
