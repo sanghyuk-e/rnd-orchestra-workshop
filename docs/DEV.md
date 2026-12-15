@@ -6,7 +6,7 @@
 
 ## 무엇인가
 
-연구용 판(rnd-orchestra)과 **따로** 만든 실습용 앱입니다. 두 저장소는 서로 import 하지 않습니다. 가져온 조각은 복사해서 여기서 따로 고치고, 복사한 파일 머리에 원본 경로와 커밋을 적습니다(`src/workshop/procs.py`, `src/workshop/cli_find.py`).
+연구용 판(rnd-orchestra)과 **따로** 만든 실습용 앱입니다. 두 저장소는 서로 import 하지 않습니다. 가져온 조각은 복사해서 여기서 따로 고치고, 복사한 파일 머리에 원본 경로와 커밋을 적습니다(`src/workshop/procs.py`, `src/workshop/cli_find.py`, `src/workshop/agents/`).
 
 - 웹 서버는 표준 라이브러리, `127.0.0.1` 에만 엽니다. Node 와 빌드 단계가 없습니다.
 - 화면은 `src/workshop/static/` 의 정적 파일 셋입니다.
@@ -23,10 +23,13 @@ src/workshop/
   cli_find.py                codex · claude 찾기, 로그인 상태 읽기, 자식 환경
   login.py                   「로그인」 단추: CLI 의 로그인을 띄우고 주소 · 코드 칸을 중계
   installer.py               AI 고르기 · Codex 꾸러미 받기 · Claude 공식 설치 · 아이콘 · 설치 기록
+  agents/                    AI 부르기: base(한 가지 길 · 기록 · 상한) · codex · claude · fake · leak(꼬리 되살리기) · schemas(네 단계의 답)
   procs.py  paths.py
   static/                    index.html  app.js  style.css  icon.png
   assets/                    icon.icns  icon.ico
 tests/                       fake_cli.py 가 codex · claude 를 대신합니다(AI 를 부르지 않음)
+data/                        cohort.csv(합성 5,000명 · 73열) · codebook.md · README.md(예시 주제) · LICENSE(CC BY 4.0)
+tools/make_cohort.py         합성 자료 만들기(시드 하나 고정)
 tools/make_icon.py           아이콘 다시 그리기
 ```
 
@@ -42,11 +45,24 @@ uv run python -m workshop                 # 체크아웃에서 켜기 → <체�
 uv run python -m workshop --stop
 bash install.sh --dry-run                 # 설치가 할 일을 말만 합니다
 uv run pytest -m install -s               # 임시 HOME 에 실제로 설치(약 300 MB 받음)
+uv run python -m workshop.agents          # 가짜 AI 로 네 단계(--scenario bad_json|leak|leak_broken|limit|code_error|cap|revise)
+uv run python tools/make_cohort.py        # data/cohort.csv 다시 만들기(--check 는 비교만)
+uv run python tests/cohort_checks.py      # 예시 주제 다섯의 숫자(--seeds 5 는 다른 시드에서)
 ```
+
+## AI 부르기
+
+`agents.base.call` 하나로 부릅니다: 상한(연구 하나에 8회, 다시 부르기 포함) → 한 번 실행(5분) → 기록(`<연구>/logs/ai_calls.jsonl` 과 `logs/ai/`) → 스키마 검사와 꼬리 되살리기 → 형식이 틀린 답만 한 번 더. 사용 한도 · 로그인 · 시간 초과 · 실행 실패는 다시 부르지 않고 바로 알립니다(기다리지 않음).
+
+- codex: `codex exec --json --skip-git-repo-check --ephemeral --ignore-user-config --sandbox read-only --cd <연구> --output-schema <파일> -o <파일> -`. 모델은 `state/ai_settings.json` 에 적었을 때만 `--model` 로 넘깁니다(무료 계정이 쓸 수 있는 모델이 공개되어 있지 않음). 사건 흐름에 명령 실행 · 파일 변경이 있으면 그 답을 버립니다.
+- claude: `claude -p --output-format json --json-schema <스키마> --tools "" --strict-mcp-config --disallowedTools "mcp__*" --permission-mode dontAsk --no-session-persistence --setting-sources= --system-prompt <한 줄>`. `--bare` 는 쓰지 않습니다(구독 로그인을 못 읽음). 프로그램의 도움말에 `--no-bare` 가 생기면 그것을 넘깁니다.
+- 프롬프트는 늘 stdin 으로 넘깁니다. 명령줄에는 고정된 한 줄과 스키마만 갑니다 — 스키마 설명에 `< > | & ^ % "` 를 쓰지 않습니다(`schemas.FORBIDDEN_CHARS`, 시험이 지킴).
+- 연구용 판에서 복사한 곳은 각 파일 머리에 원본 경로와 커밋을 적었습니다.
 
 ## 지킬 것
 
-- 시험은 진짜 `codex` · `claude` 를 띄우지 않습니다. `tests/fake_cli.py` 를 씁니다.
+- 시험은 진짜 `codex` · `claude` 를 띄우지 않습니다. `tests/fake_cli.py` 와 `agents.fake` 를 씁니다.
+- `data/cohort.csv` 는 `tools/make_cohort.py` 가 만든 그대로여야 합니다(`tests/test_cohort.py`). 생성기를 고치면 파일을 다시 만들고 다섯 예시의 범위 시험이 그대로 통과하는지 봅니다.
 - 시험은 `WORKSHOP_HOME` 을 임시 폴더로 둡니다(`tests/conftest.py`). 사용자 홈에 설치하는 시험은 없습니다 — 진짜 설치는 CI 러너에서 합니다(`.github/workflows/ci.yml` 의 `install`).
 - `install.ps1` 은 ASCII 만 씁니다(PowerShell 5.1 이 BOM 없는 파일을 ANSI 로 읽습니다). 학생에게 보이는 한국어는 `workshop.installer` 가 찍습니다.
 - 설치는 셸 설정 파일과 사용자 PATH 를 고치지 않습니다. Codex 의 공식 설치 스크립트는 둘 다 고치므로 쓰지 않고, 공식 릴리스 꾸러미를 확인값과 함께 받아 앱 폴더에 풉니다. Claude Code 는 공식 설치 스크립트를 씁니다.

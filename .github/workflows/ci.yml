@@ -34,6 +34,11 @@ jobs:
         with:
           version: "0.13.13"
       - run: uv sync --frozen
+      # The synthetic cohort, made again from its seed on this system and
+      # compared byte for byte with the committed file.
+      - run: uv run python tools/make_cohort.py --check
+      # The four stages with the fake AI, the way docs/DEV.md says to try them.
+      - run: uv run python -m workshop.agents
       - run: uv run playwright install chromium
       - run: uv run pytest -q -rs
 
