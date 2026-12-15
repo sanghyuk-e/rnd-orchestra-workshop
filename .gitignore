@@ -9,3 +9,7 @@ build/
 .DS_Store
 Thumbs.db
 test-results/
+
+# What a Cowork conversation writes when it hands files down to a connected
+# folder. Never part of the app.
+Claude outputs/
