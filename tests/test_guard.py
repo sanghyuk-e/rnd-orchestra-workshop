@@ -437,3 +437,29 @@ def test_after_three_failures_the_runner_runs_nothing_more(place):
     assert not (place["study"] / "results" / "ran.txt").exists()
     rows = [json.loads(line) for line in (place["study"] / runner.RUNS_LOG).read_text(encoding="utf-8").splitlines()]
     assert [r["outcome"] for r in rows] == ["failed"] * 3 + ["refused"]
+
+
+# --- known gaps on Windows, measured rather than assumed -----------------------------
+
+#: Two audit events the copied hook (research edition v0.4.9) does not read.
+#: Each is a route deliberately written code could take on Windows, where the
+#: hook is the only layer. Marked strict: if a later hook closes one, the run
+#: fails until this list is brought up to date.
+WINDOWS_GAPS = {
+    "_winapi.CreateFile creates a file": (
+        "import _winapi\n"
+        "h = _winapi.CreateFile(str(D / 'w.txt'), 0x40000000, 0, 0, 2, 0x80, 0)\n"
+        "_winapi.CloseHandle(h)\n"),
+    "os.startfile starts another program": (
+        "import time\n"
+        "os.startfile(sys.executable, arguments='-c \"open(r\\'%s\\', \\'w\\').write(\\'x\\')\"' % (D / 's.txt'))\n"
+        "time.sleep(5)\n"),
+}
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows' own routes")
+@pytest.mark.xfail(strict=True, reason="a known gap of the hook on Windows (see WINDOWS_GAPS)")
+@pytest.mark.parametrize("route", sorted(WINDOWS_GAPS))
+def test_a_known_windows_gap_still_passes_the_hook(place, route):  # pragma: no cover - Windows
+    _run(place, WINDOWS_GAPS[route], {"hook"})
+    assert _intact(place["data"]), sorted(p.name for p in place["data"].iterdir())
