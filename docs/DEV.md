@@ -24,7 +24,16 @@ src/workshop/
   login.py                   「로그인」 단추: CLI 의 로그인을 띄우고 주소 · 코드 칸을 중계
   installer.py               AI 고르기 · Codex 꾸러미 받기 · Claude 공식 설치 · 아이콘 · 설치 기록
   agents/                    AI 부르기: base(한 가지 길 · 기록 · 상한) · codex · claude · fake · leak(꼬리 되살리기) · schemas(네 단계의 답)
-  procs.py  paths.py
+  procs.py  paths.py          procs: 프로세스 나무째 끝내기(run_tree), 스크립트에 넘기는 환경 목록
+  runner.py                  분석 스크립트 실행: 저장(문법 검사) → 감사 훅 + 맥 시트벨트 → 120초 → 실패 3번이면 멈춤
+  script_guard.py            감사 훅(연구용 판에서 통째로 복사, 표준 라이브러리만)
+  dataguard.py               쓰기 · 읽기 규칙 하나와 맥 시트벨트 프로필
+  study_api.py               분석 스크립트가 부르는 함수: load · save_metric · save_figure
+  summary.py                 구조 요약: 열 이름 · 종류 · 행 수 · 빈 칸 비율(값 없음)
+  results_gate.py            결과 문: 실행 뒤 AI 에게 돌려주는 것(이름 붙은 숫자 · 그림 이름 · 가린 오류 두 줄)
+  check_numbers.py           숫자 대조: 정리 글의 숫자 ↔ results/metrics.json
+  script_check.py            저장 전 compile() 로 문법만
+  rehearsal.py               가짜로 한 바퀴(설계 → 코드 → 실행 → 검토 → 정리). 다음 묶음의 흐름이 대신합니다
   static/                    index.html  app.js  style.css  icon.png
   assets/                    icon.icns  icon.ico
 tests/                       fake_cli.py 가 codex · claude 를 대신합니다(AI 를 부르지 않음)
@@ -45,7 +54,9 @@ uv run python -m workshop                 # 체크아웃에서 켜기 → <체�
 uv run python -m workshop --stop
 bash install.sh --dry-run                 # 설치가 할 일을 말만 합니다
 uv run pytest -m install -s               # 임시 HOME 에 실제로 설치(약 300 MB 받음)
-uv run python -m workshop.agents          # 가짜 AI 로 네 단계(--scenario bad_json|leak|leak_broken|limit|code_error|cap|revise)
+uv run python -m workshop.agents          # 가짜 AI 로 한 연구: 설계 → 코드 → 보호 장치 안에서 실행 → 검토 → 정리
+                                          # (--scenario code_error|code_broken|syntax|wrong_number|bad_json|leak|leak_broken|limit|cap|revise)
+uv run pytest tests/test_guard.py tests/test_no_rows.py -q   # 보호 시험 · 누출 시험(두 OS CI 에서도 돕니다)
 uv run python tools/make_cohort.py        # data/cohort.csv 다시 만들기(--check 는 비교만)
 uv run python tests/cohort_checks.py      # 예시 주제 다섯의 숫자(--seeds 5 는 다른 시드에서)
 ```
@@ -68,3 +79,6 @@ uv run python tests/cohort_checks.py      # 예시 주제 다섯의 숫자(--see
 - 설치는 셸 설정 파일과 사용자 PATH 를 고치지 않습니다. Codex 의 공식 설치 스크립트는 둘 다 고치므로 쓰지 않고, 공식 릴리스 꾸러미를 확인값과 함께 받아 앱 폴더에 풉니다. Claude Code 는 공식 설치 스크립트를 씁니다.
 - 의존성을 더할 때는 `tests/test_dependencies.py` 의 목록을 함께 고칩니다. C 코드로 파일을 직접 여는 부품(lxml · cffi · pyarrow 등)은 넣지 않습니다.
 - `uv.lock` 은 학생이 받는 uv 와 같은 판으로 만듭니다: `uvx uv@0.13.13 lock`.
+- `script_guard.py` 는 연구용 판의 것을 통째로 복사해 둡니다(머리말만 다름). 연구용 판에서 훅을 고치면 다시 복사하고 `tests/test_guard.py` 를 돌립니다. 부품을 더하면 그 부품이 C 코드로 파일을 여는지 확인하고, 그런 길이 있으면 `tests/test_guard.py` 의 `C_ROUTES` 에 더합니다.
+- 분석 스크립트는 AI 에게 stdout 을 보내지 않습니다. AI 에게 가는 것은 `results_gate` 가 만드는 것뿐이고, 그것을 넓히는 변경은 `tests/test_no_rows.py` 에 경우를 더합니다.
+- 분석 스크립트를 codex 샌드박스로 돌리지 않습니다. 두 AI · 두 OS 에서 같은 것은 감사 훅 하나입니다.

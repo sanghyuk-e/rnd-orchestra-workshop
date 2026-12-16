@@ -69,6 +69,11 @@ def tools_dir(app_home: Path | None = None) -> Path:
     return (app_home or home()) / "tools"
 
 
+def data_dir() -> Path:
+    """The synthetic cohort and its codebook, shipped with the app (``app/data``)."""
+    return Path(__file__).resolve().parents[2] / "data"
+
+
 def static_dir() -> Path:
     return Path(__file__).resolve().parent / "static"
 

@@ -18,6 +18,11 @@ carries it -- or by ``FakeAgent(scenario=...)``, or ``WORKSHOP_FAKE_SCENARIO``:
 ``[CAP]``           the script fails every time, so fixing it reaches the
                     study's call cap
 ``[REVISE]``        the result review recommends changing the method
+``[CODE_BROKEN]``   the script fails every time it is run; the runner stops
+                    it after the first run and two more
+``[SYNTAX]``        the first script does not compile and is refused before
+                    it is saved; the fix works
+``[WRONG_NUMBER]``  the write-up prints a number no saved result holds
 ==================  ==========================================================
 
 Copied in spirit from rnd-orchestra `workers/fake_worker.py` @ b86d511 (one
@@ -38,7 +43,8 @@ from pydantic import BaseModel
 from . import base
 from .schemas import stage_of
 
-SCENARIOS = ("ok", "bad_json", "leak", "leak_broken", "limit", "code_error", "cap", "revise")
+SCENARIOS = ("ok", "bad_json", "leak", "leak_broken", "limit", "code_error", "cap", "revise",
+             "code_broken", "syntax", "wrong_number")
 
 #: What Codex says at its usage limit (the research edition's recorded wording).
 LIMIT_TEXT = ("You've hit your usage limit. Upgrade to Plus to continue using Codex "
@@ -66,25 +72,21 @@ DESIGN: dict[str, Any] = {
                  "추적 기간이 사람마다 달라 「사건이 있었나」만 보면 오래 추적한 사람이 유리합니다."],
 }
 
-#: The analysis script. Environment names are this bundle's; the runner (next bundle) sets them.
+#: The analysis script. It reads and saves through `workshop.study_api`, the one
+#: path an analysis script has, and really runs on data/cohort.csv under the
+#: guarded runner: five named numbers and one figure.
 GOOD_SCRIPT = '''"""Example 1: CVD from clinical information, then with the 40 proteins."""
-import json
-import os
-from pathlib import Path
-
-import pandas as pd
+import matplotlib.pyplot as plt
 from sklearn.impute import SimpleImputer
 from sklearn.linear_model import LogisticRegression
-from sklearn.metrics import roc_auc_score
+from sklearn.metrics import RocCurveDisplay, roc_auc_score
 from sklearn.model_selection import train_test_split
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
-DATA = Path(os.environ["WORKSHOP_DATA"])
-RESULTS = Path(os.environ["WORKSHOP_RESULTS"])
-RESULTS.mkdir(parents=True, exist_ok=True)
+from workshop import study_api as study
 
-frame = pd.read_csv(DATA)
+frame = study.load()
 frame["event"] = frame["date_cvd"].notna().astype(int)
 frame["male"] = (frame["sex"] == "male").astype(int)
 frame["current"] = (frame["smoking"] == "current").astype(int)
@@ -95,25 +97,38 @@ PROTEINS = [f"prot_{i:02d}" for i in range(1, 41)]
 train, test = train_test_split(frame, test_size=0.3, random_state=0, stratify=frame["event"])
 
 
-def auroc(features):
+def predicted(features):
     model = make_pipeline(SimpleImputer(strategy="median"), StandardScaler(), LogisticRegression(max_iter=2000))
     model.fit(train[features], train["event"])
-    return float(roc_auc_score(test["event"], model.predict_proba(test[features])[:, 1]))
+    return model.predict_proba(test[features])[:, 1]
 
 
-metrics = {
-    "n": int(len(frame)),
-    "events": int(frame["event"].sum()),
-    "auroc_clinical": round(auroc(CLINICAL), 3),
-    "auroc_with_proteins": round(auroc(CLINICAL + PROTEINS), 3),
-}
-metrics["auroc_gain"] = round(metrics["auroc_with_proteins"] - metrics["auroc_clinical"], 3)
-(RESULTS / "metrics.json").write_text(json.dumps(metrics, indent=2), encoding="utf-8")
-print(json.dumps(metrics))
+clinical = predicted(CLINICAL)
+with_proteins = predicted(CLINICAL + PROTEINS)
+auroc_clinical = round(float(roc_auc_score(test["event"], clinical)), 3)
+auroc_with_proteins = round(float(roc_auc_score(test["event"], with_proteins)), 3)
+
+study.save_metric("n", len(frame), label="people in the cohort")
+study.save_metric("events", int(frame["event"].sum()), label="people with a first CVD event")
+study.save_metric("auroc_clinical", auroc_clinical, label="AUROC, clinical model, 30% test split", decimals=3)
+study.save_metric("auroc_with_proteins", auroc_with_proteins, label="AUROC, clinical + 40 proteins", decimals=3)
+study.save_metric("auroc_gain", round(auroc_with_proteins - auroc_clinical, 3), label="AUROC gain", decimals=3)
+
+fig, ax = plt.subplots(figsize=(5, 5))
+RocCurveDisplay.from_predictions(test["event"], clinical, name="clinical", ax=ax)
+RocCurveDisplay.from_predictions(test["event"], with_proteins, name="clinical + proteins", ax=ax)
+ax.plot([0, 1], [0, 1], linestyle="--", color="grey")
+study.save_figure(fig, "roc_curve")
 '''
 
 #: The same script with the outcome column misspelled: fails with a KeyError when run.
 BAD_SCRIPT = GOOD_SCRIPT.replace('frame["date_cvd"]', 'frame["cvd_date"]')
+assert BAD_SCRIPT != GOOD_SCRIPT
+
+#: The same script with a bracket left open: Python cannot compile it, so it is
+#: refused before it is saved (`script_check`).
+SYNTAX_SCRIPT = GOOD_SCRIPT.replace('CLINICAL = ["age",', 'CLINICAL = [["age",')
+assert SYNTAX_SCRIPT != GOOD_SCRIPT
 
 
 def code_reply(script: str) -> dict[str, Any]:
@@ -121,7 +136,7 @@ def code_reply(script: str) -> dict[str, Any]:
         "script": script,
         "explanation": "자료를 읽고 심혈관 사건 여부를 만든 뒤, 70% 로 두 모델을 맞추고 30% 에서 AUROC 를 잽니다.",
         "metrics": ["n", "events", "auroc_clinical", "auroc_with_proteins", "auroc_gain"],
-        "figures": [],
+        "figures": ["roc_curve.png"],
     }
 
 
@@ -154,7 +169,7 @@ def summary_reply(prompt: str) -> dict[str, Any]:
     return {
         "title": "기본 임상 정보와 혈중 단백질로 본 심혈관 질환 예측",
         "background": "심혈관 질환을 미리 가려내면 예방할 기회가 생깁니다.",
-        "methods": "합성 코호트 5,000명에서 로지스틱 회귀 두 모델을 70/30 으로 나눠 비교했습니다.",
+        "methods": "합성 코호트 5,000명을 학습용과 평가용으로 나눠 로지스틱 회귀 두 모델을 비교했습니다.",
         "results": results,
         "limitations": "합성 자료이며, 추적 기간 차이를 고려하지 않았습니다.",
         "conclusion": "단백질은 기본 모델에 조금 더할 뿐입니다.",
@@ -209,12 +224,17 @@ class FakeAgent(base.Agent):
                     tail += " 그리고 끝에 남은 말 </StructuredOutput>"
                 reply["question"] = f"{reply['question']}{tail}"
         elif stage == "code":
-            failing = scenario == "cap" or (scenario == "code_error" and not fixing)
-            reply = code_reply(BAD_SCRIPT if failing else GOOD_SCRIPT)
+            failing = scenario in ("cap", "code_broken") or (scenario == "code_error" and not fixing)
+            script = BAD_SCRIPT if failing else GOOD_SCRIPT
+            if scenario == "syntax" and not fixing:
+                script = SYNTAX_SCRIPT
+            reply = code_reply(script)
         elif stage == "review":
             reply = review_reply(scenario == "revise")
         else:
             reply = summary_reply(prompt)
+            if scenario == "wrong_number":
+                reply["results"] += " 단백질을 더하면 위험이 23% 줄었습니다."
 
         raw.text = json.dumps(reply, ensure_ascii=False)
         if scenario == "bad_json" and not retry:

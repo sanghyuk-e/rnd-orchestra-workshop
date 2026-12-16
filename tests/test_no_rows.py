@@ -18,6 +18,8 @@ from pathlib import Path
 import pytest
 
 from workshop import results_gate, runner, summary
+from workshop.agents.fake import FakeAgent
+from workshop import rehearsal
 
 ROOT = Path(__file__).resolve().parents[1]
 PLANTED_ID = "PLNT"
@@ -90,6 +92,21 @@ def test_a_handful_of_people_is_said_as_fewer_than_five(tmp_path):
     path.write_text("\n".join(rows) + "\n", encoding="utf-8")
     shape = {c.name: c.missing for c in summary.summarise(path).columns}
     assert shape == {"a": "0%", "b": "fewer than 5 rows", "c": f"all but fewer than {summary.SMALL} rows"}
+
+
+# --- everything sent in a whole study ------------------------------------------------
+
+
+def test_no_prompt_of_a_whole_study_carries_a_value(tmp_path, planted):
+    study = tmp_path / "home" / "studies" / "s1"
+    outcome = rehearsal.run(study, FakeAgent("code_error"), question="심혈관 예측", data_file=planted["file"],
+                            home=tmp_path / "home", say=lambda _line: None)
+    assert outcome.stopped == "" and outcome.gate["metrics"], outcome
+    sent = [json.loads(p.read_text(encoding="utf-8"))["prompt"] for p in sorted((study / "logs" / "ai").glob("*.json"))]
+    assert len(sent) == 5  # design, code, fixed code, review, summary
+    for prompt in sent:
+        assert _leaks(prompt, planted) == [], _leaks(prompt, planted)[:5]
+    assert "Data structure:" in sent[0] and "KeyError: 'cvd_date'" in sent[2]
 
 
 # --- what goes back after a run ------------------------------------------------------

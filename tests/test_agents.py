@@ -18,6 +18,7 @@ import pytest
 from pydantic import BaseModel
 
 from workshop import agents
+from workshop import study_api
 from workshop.agents import base, claude, codex, fake, leak, schemas
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -305,7 +306,7 @@ def test_code_error_fails_when_run_and_the_fix_works(study, tmp_path):
                         prompt=f"q\n{base.CODE_FIX_HEADING}\n{failed.stderr[-300:]}", study_dir=study).value
     done = _run_script(fixed.script, tmp_path)
     assert done.returncode == 0, done.stderr
-    metrics = json.loads((tmp_path / "results" / "metrics.json").read_text(encoding="utf-8"))
+    metrics = {k: v["value"] for k, v in study_api.read_metrics(tmp_path / "results").items()}
     assert metrics["n"] == 5000 and metrics["auroc_with_proteins"] > metrics["auroc_clinical"]
 
 
