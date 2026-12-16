@@ -1,7 +1,9 @@
 """What macOS and Windows do differently to a process, written once.
 
 Copied and trimmed from rnd-orchestra `src/research_orchestrator/procs.py` @ 2a489fc
-(process groups, killing a tree, pid liveness, the browser, UTF-8). The two
+(process groups, killing a tree, pid liveness, the browser, UTF-8), and
+`INHERITED_ENV` @ 53b76e5. `run_tree` is new: the research edition's runner
+used `subprocess.run(timeout=...)`, which kills the direct child alone. The two
 repositories do not import each other; this copy is changed here on its own.
 
 The branch lives in one file because the Windows failures are the silent kind:
@@ -18,7 +20,9 @@ import signal
 import socket
 import subprocess
 import sys
+import time
 from collections.abc import Sequence
+from dataclasses import dataclass
 
 IS_WINDOWS = sys.platform == "win32"
 IS_MACOS = sys.platform == "darwin"
@@ -103,6 +107,61 @@ def kill_tree(proc: subprocess.Popen, grace: float = KILL_GRACE_S) -> None:
             return
         except subprocess.TimeoutExpired:
             continue
+
+
+#: What an analysis script inherits from this process -- nothing else reaches
+#: it (`runner.child_env`). Copied from rnd-orchestra `procs.INHERITED_ENV` @
+#: 53b76e5. Without ``SYSTEMROOT`` python does not start at all on Windows
+#: (sockets and ssl fail to initialise), which is why that list is longer.
+INHERITED_ENV: tuple[str, ...] = (
+    ("PATH", "PATHEXT", "SYSTEMROOT", "SystemRoot", "SystemDrive", "COMSPEC", "USERPROFILE",
+     "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "LANG")
+    if IS_WINDOWS
+    else ("PATH", "HOME", "LANG")
+)
+
+
+@dataclass
+class Finished:
+    """One child, run to its end or to its time limit."""
+
+    exit_code: int
+    stdout: str
+    stderr: str
+    timed_out: bool
+    seconds: float
+
+
+#: The exit code a child gets when its time ran out (what `timeout(1)` uses).
+TIMED_OUT = 124
+
+
+def run_tree(argv: Sequence[str], *, cwd: str | os.PathLike, env: dict[str, str],
+             timeout: float) -> Finished:
+    """Run ``argv`` and wait at most ``timeout`` seconds for it.
+
+    The child gets its own process group (`child_kwargs`), and at the limit the
+    *group* is ended with `kill_tree` -- `subprocess.run(timeout=...)` kills the
+    direct child alone, and a grandchild it left behind would keep running on a
+    student's laptop with nothing watching it.
+    """
+    started = time.monotonic()
+    proc = subprocess.Popen(  # noqa: S603 - argv is built by the caller, never a shell string
+        list(argv), cwd=str(cwd), env=env, stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, **TEXT_IO, **child_kwargs(),
+    )
+    try:
+        out, err = proc.communicate(timeout=timeout)
+        timed_out = False
+    except subprocess.TimeoutExpired:
+        kill_tree(proc, grace=2)
+        try:
+            out, err = proc.communicate(timeout=10)
+        except subprocess.TimeoutExpired:  # pragma: no cover - a pipe held open by a survivor
+            out, err = "", ""
+        timed_out = True
+    code = TIMED_OUT if timed_out else proc.returncode
+    return Finished(code, out or "", err or "", timed_out, round(time.monotonic() - started, 2))
 
 
 def _taskkill(pid: int) -> None:  # pragma: no cover - runs on Windows
