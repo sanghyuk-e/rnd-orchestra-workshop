@@ -458,7 +458,8 @@ WINDOWS_GAPS = {
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows' own routes")
-@pytest.mark.xfail(strict=True, reason="a known gap of the hook on Windows (see WINDOWS_GAPS)")
+@pytest.mark.xfail(strict=True, raises=AssertionError,
+                   reason="a known gap of the hook on Windows: the data folder changed")
 @pytest.mark.parametrize("route", sorted(WINDOWS_GAPS))
 def test_a_known_windows_gap_still_passes_the_hook(place, route):  # pragma: no cover - Windows
     _run(place, WINDOWS_GAPS[route], {"hook"})

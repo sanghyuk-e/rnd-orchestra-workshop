@@ -44,7 +44,7 @@ jobs:
       - run: uv run playwright install chromium
       # The guard and the leak tests by name, so each system's result is a
       # line of its own. Windows has the audit hook alone; macOS the seatbelt too.
-      - run: uv run pytest -q -rs tests/test_guard.py tests/test_no_rows.py
+      - run: uv run pytest -q -rsx tests/test_guard.py tests/test_no_rows.py
       - run: uv run pytest -q -rs --ignore=tests/test_guard.py --ignore=tests/test_no_rows.py
 
   # The install scripts, for real, on a machine that has never seen the app:
