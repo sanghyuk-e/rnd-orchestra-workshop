@@ -33,7 +33,10 @@ src/workshop/
   results_gate.py            결과 문: 실행 뒤 AI 에게 돌려주는 것(이름 붙은 숫자 · 그림 이름 · 가린 오류 두 줄)
   check_numbers.py           숫자 대조: 정리 글의 숫자 ↔ results/metrics.json
   script_check.py            저장 전 compile() 로 문법만
-  rehearsal.py               가짜로 한 바퀴(설계 → 코드 → 실행 → 검토 → 정리). 다음 묶음의 흐름이 대신합니다
+  flow.py                    연구 흐름: 설계 → 코드(실행 · 고치기) → 결과 검토 → 관문(그대로 정리 / 방법을 바꿔 다시) → 정리.
+                             상한 넷(AI 호출 8회 · 실패 3번 · 스크립트 120초 · 연구 20분), study.json, Desk(한 번에 한 연구, 스레드 하나)
+  prompts/                   단계 프롬프트 넷(design · code · review · summary .md, 영어) 과 과제 글 만들기
+  rehearsal.py               명령줄 입구: flow 를 한 바퀴 돌리고 관문은 choices 로 답함(시험 · CI 가 씀)
   static/                    index.html  app.js  style.css  icon.png
   assets/                    icon.icns  icon.ico
 tests/                       fake_cli.py 가 codex · claude 를 대신합니다(AI 를 부르지 않음)
@@ -56,6 +59,7 @@ bash install.sh --dry-run                 # 설치가 할 일을 말만 합니�
 uv run pytest -m install -s               # 임시 HOME 에 실제로 설치(약 300 MB 받음)
 uv run python -m workshop.agents          # 가짜 AI 로 한 연구: 설계 → 코드 → 보호 장치 안에서 실행 → 검토 → 정리
                                           # (--scenario code_error|code_broken|syntax|wrong_number|bad_json|leak|leak_broken|limit|cap|revise)
+                                          # (--revise 는 관문에서 한 번 「방법을 바꿔 다시」)
 uv run pytest tests/test_guard.py tests/test_no_rows.py -q   # 보호 시험 · 누출 시험(두 OS CI 에서도 돕니다)
 uv run python tools/make_cohort.py        # data/cohort.csv 다시 만들기(--check 는 비교만)
 uv run python tests/cohort_checks.py      # 예시 주제 다섯의 숫자(--seeds 5 는 다른 시드에서)
@@ -82,3 +86,5 @@ uv run python tests/cohort_checks.py      # 예시 주제 다섯의 숫자(--see
 - `script_guard.py` 는 연구용 판의 것을 통째로 복사해 둡니다(머리말만 다름). 연구용 판에서 훅을 고치면 다시 복사하고 `tests/test_guard.py` 를 돌립니다. 부품을 더하면 그 부품이 C 코드로 파일을 여는지 확인하고, 그런 길이 있으면 `tests/test_guard.py` 의 `C_ROUTES` 에 더합니다.
 - 분석 스크립트는 AI 에게 stdout 을 보내지 않습니다. AI 에게 가는 것은 `results_gate` 가 만드는 것뿐이고, 그것을 넓히는 변경은 `tests/test_no_rows.py` 에 경우를 더합니다.
 - 분석 스크립트를 codex 샌드박스로 돌리지 않습니다. 두 AI · 두 OS 에서 같은 것은 감사 훅 하나입니다.
+- 단계 프롬프트(`src/workshop/prompts/*.md`)에는 꺾쇠로 감싼 자리표를 쓰지 않습니다. 보기는 진짜 값으로 듭니다(`tests/test_prompts.py`). 학생이 읽는 칸은 한국어로 쓰라고 각 프롬프트가 말합니다.
+- 연구 흐름의 순서 · 관문 · 상한은 `flow.py` 한 곳에 있습니다. 화면도 명령줄도 그것을 부릅니다.

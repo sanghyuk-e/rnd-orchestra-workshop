@@ -3,11 +3,14 @@
     uv run python -m workshop.agents                          # 정상
     uv run python -m workshop.agents --scenario code_broken   # one of fake.SCENARIOS
     uv run python -m workshop.agents --question "운동과 당뇨"
+    uv run python -m workshop.agents --revise                 # 관문에서 한 번 「방법을 바꿔 다시」
 
 Only the fake: this is for rehearsing and for seeing the record, and calls no
-AI. The analysis script it writes is really run, under the guard, on the
-synthetic cohort (`workshop.rehearsal`). The prompts are placeholders; the
-stages' real prompts come with the study flow.
+AI. The study goes through the app's own flow (`workshop.flow`, through
+`workshop.rehearsal`), with the four stages' real prompts, and the analysis
+script it writes is really run, under the guard, on the synthetic cohort. The
+gate after the review is answered 「그대로 정리」, or 「방법을 바꿔 다시」 once
+with ``--revise``.
 """
 
 from __future__ import annotations
@@ -18,22 +21,9 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
-from .. import paths, procs, rehearsal, runner
+from .. import flow, paths, procs, rehearsal, runner
 from . import base
 from .fake import SCENARIOS, FakeAgent
-
-
-def _new_folder(parent: Path, name: str) -> Path:
-    """``parent/name``, or ``name-2``, ``-3``, ... -- never a folder that is already there."""
-    parent.mkdir(parents=True, exist_ok=True)
-    for n in range(1, 1000):
-        candidate = parent / (name if n == 1 else f"{name}-{n}")
-        try:
-            candidate.mkdir()
-            return candidate
-        except FileExistsError:
-            continue
-    raise RuntimeError(f"no free folder name for {name}")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -43,14 +33,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--question", default="기본 정보로 심혈관 질환을 예측할 수 있습니까?")
     parser.add_argument("--study", type=Path, help="folder to write into (default: a new one under studies/)")
     parser.add_argument("--data", type=Path, help="the data file (default: data/cohort.csv)")
+    parser.add_argument("--revise", action="store_true", help="answer the gate once with 방법을 바꿔 다시")
     args = parser.parse_args(argv)
 
-    study = args.study or _new_folder(paths.studies_dir(), f"fake-{datetime.now():%Y%m%d-%H%M%S}")
+    study = args.study or flow.new_folder(paths.studies_dir(), f"fake-{datetime.now():%Y%m%d-%H%M%S}")
     print(f"연구 폴더: {study}")
     print(runner.GUARD_NOTE)
     if sys.platform == "win32":  # pragma: no cover - Windows
         print(runner.WINDOWS_NOTE)
-    outcome = rehearsal.run(study, FakeAgent(args.scenario), question=args.question, data_file=args.data)
+    outcome = rehearsal.run(study, FakeAgent(args.scenario), question=args.question, data_file=args.data,
+                            choices=("revise",) if args.revise else ())
 
     print("\n기록 (logs/ai_calls.jsonl):")
     ledger = study / "logs" / base.LEDGER

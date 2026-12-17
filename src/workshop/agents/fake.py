@@ -63,6 +63,7 @@ DESIGN: dict[str, Any] = {
     "question": "기본 임상 정보로 심혈관 질환을 예측할 수 있는가, 혈중 단백질 40개를 더하면 예측이 나아지는가",
     "closer_question": "",
     "outcome": "date_cvd",
+    "comparison": "기본 임상 모델과, 거기에 혈중 단백질 40개를 더한 모델의 AUROC 를 비교합니다.",
     "exposures": [f"prot_{i:02d}" for i in range(1, 41)],
     "covariates": ["age", "sex", "smoking", "sbp", "ldl", "hdl", "hx_diabetes", "family_history_cvd"],
     "population": "등록한 5,000명 전체. 추적 중 심혈관 질환이 처음 생겼는지를 결과로 봅니다.",

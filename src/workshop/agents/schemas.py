@@ -40,6 +40,7 @@ class Design(BaseModel):
         description="When feasible is false: the nearest question these columns can answer. Otherwise empty.",
     )
     outcome: str = Field(min_length=1, description="The outcome column name, exactly as in the codebook.")
+    comparison: str = Field(min_length=1, description="What is compared with what, in one sentence.")
     exposures: list[str] = Field(description="Column names of the exposures or predictors of interest.")
     covariates: list[str] = Field(description="Column names adjusted for, or an empty list.")
     population: str = Field(min_length=1, description="Who is included and who is excluded, and why.")
