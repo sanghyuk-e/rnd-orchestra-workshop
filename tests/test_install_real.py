@@ -75,6 +75,7 @@ def test_install_start_stop_update_remove(tmp_path):
     home.mkdir()
     app_home = home / APP
     bundle = home / "Applications" / f"{APP}.app"
+    on_desktop = home / "Desktop" / f"{APP}.app"
 
     # ---- install ------------------------------------------------------------
     out = _install(home, ai)
@@ -89,8 +90,10 @@ def test_install_start_stop_update_remove(tmp_path):
     # Codex makes for its own settings the first time it is run at all (here,
     # to ask its version), which the README names.
     own = [".codex"] if ai in ("codex", "both") else []
-    assert sorted(p.name for p in home.iterdir()) == sorted(["Applications", APP, *own])
+    assert sorted(p.name for p in home.iterdir()) == sorted(["Applications", "Desktop", APP, *own])
     assert sorted(p.name for p in (home / "Applications").iterdir()) == [f"{APP}.app"]
+    assert sorted(p.name for p in (home / "Desktop").iterdir()) == [f"{APP}.app"]
+    assert "켜기: 바탕화면의 rnd-orchestra-workshop 을 엽니다." in out
     for profile in (".zshrc", ".zprofile", ".bash_profile", ".bashrc", ".profile"):
         assert not (home / profile).exists(), profile
     python = app_home / ".venv" / "bin" / "python"
@@ -99,7 +102,7 @@ def test_install_start_stop_update_remove(tmp_path):
     assert (app_home / "studies").is_dir() and (app_home / ".workshop-home").is_file()
     assert not (app_home / "app" / ".git").exists() and not (app_home / "app" / ".venv").exists()
     record = json.loads((app_home / ".workshop-home").read_text(encoding="utf-8"))
-    assert record["icons"] == [str(bundle)]
+    assert record["icons"] == [str(bundle), str(on_desktop)]
 
     # No dev tool reached a student's environment.
     listed = subprocess.run([str(app_home / "bin" / "uv"), "pip", "list", "--python", str(python)],
@@ -110,8 +113,9 @@ def test_install_start_stop_update_remove(tmp_path):
         assert dev not in names, dev
 
     # Made on this machine, not downloaded by a browser: no quarantine mark.
-    xattrs = subprocess.run(["/usr/bin/xattr", "-r", str(bundle)], capture_output=True, text=True, check=False).stdout
-    assert "com.apple.quarantine" not in xattrs
+    for icon in (bundle, on_desktop):
+        xattrs = subprocess.run(["/usr/bin/xattr", "-r", str(icon)], capture_output=True, text=True, check=False).stdout
+        assert "com.apple.quarantine" not in xattrs
 
     # ---- one study with the fake AI, through the installed python --------------
     # The command-line entrance: design, code, the script run under the guard
@@ -127,7 +131,7 @@ def test_install_start_stop_update_remove(tmp_path):
     # ---- start, the way the icon does ---------------------------------------
     launch_env = {"HOME": str(home), "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "WORKSHOP_NO_BROWSER": "1"}
     started = time.monotonic()
-    done = subprocess.run([str(bundle / "Contents" / "MacOS" / "launch")], env=launch_env,
+    done = subprocess.run([str(on_desktop / "Contents" / "MacOS" / "launch")], env=launch_env,
                           stdin=subprocess.DEVNULL, capture_output=True, timeout=30, check=False)
     assert done.returncode == 0
     state_file = app_home / "state" / "server.json"
@@ -139,7 +143,7 @@ def test_install_start_stop_update_remove(tmp_path):
     status = _get(f"http://127.0.0.1:{port}/api/status")
     print(f"page up {time.monotonic() - started:.1f}s after the launcher, port {port}")
     assert status["home"] == str(app_home)
-    assert status["icons"] == [str(bundle)]
+    assert status["icons"] == [str(bundle), str(on_desktop)]
     page = urllib.request.build_opener(urllib.request.ProxyHandler({})).open(f"http://127.0.0.1:{port}/", timeout=10)
     assert "준비".encode() in page.read()
     if ai in ("codex", "both"):
@@ -175,6 +179,7 @@ def test_install_start_stop_update_remove(tmp_path):
         _get(f"http://127.0.0.1:{port}/api/ping")
 
     # ---- remove: the folder and the icon, as the README says -------------------
-    subprocess.run(["/bin/rm", "-rf", str(app_home), str(bundle)], check=True)
-    assert sorted(p.name for p in home.iterdir()) == sorted(["Applications", *own])
+    subprocess.run(["/bin/rm", "-rf", str(app_home), str(bundle), str(on_desktop)], check=True)
+    assert sorted(p.name for p in home.iterdir()) == sorted(["Applications", "Desktop", *own])
     assert list((home / "Applications").iterdir()) == []
+    assert list((home / "Desktop").iterdir()) == []

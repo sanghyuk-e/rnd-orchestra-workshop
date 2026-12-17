@@ -68,6 +68,7 @@ jobs:
           netstat -ibn | awk '$3 ~ /Link/ && $1 !~ /^lo/ {sum += $7} END {print sum+0}' > "$RUNNER_TEMP/net.before"
           test ! -e "$APP_HOME"
           test ! -e "$HOME/Applications/rnd-orchestra-workshop.app"
+          test ! -e "$HOME/Desktop/rnd-orchestra-workshop.app"
 
       - name: Install (the one-liner's script, bare PATH, both AI programs)
         run: |
@@ -96,8 +97,11 @@ jobs:
           done > "$RUNNER_TEMP/profiles.after"
           echo "check: profiles_unchanged"
           diff "$RUNNER_TEMP/profiles.before" "$RUNNER_TEMP/profiles.after"
+          echo "check: icon_on_the_desktop_too"
+          test -x "$HOME/Desktop/rnd-orchestra-workshop.app/Contents/MacOS/launch"
+          grep -q "켜기: 바탕화면의 rnd-orchestra-workshop 을 엽니다." "$RUNNER_TEMP/install.log"
           echo "check: no_quarantine"
-          xattr -r "$HOME/Applications/rnd-orchestra-workshop.app" | tee "$RUNNER_TEMP/xattr.txt"
+          xattr -r "$HOME/Applications/rnd-orchestra-workshop.app" "$HOME/Desktop/rnd-orchestra-workshop.app" | tee "$RUNNER_TEMP/xattr.txt"
           ! grep -q com.apple.quarantine "$RUNNER_TEMP/xattr.txt"
           echo "check: python_is_the_apps_own"
           "$APP_HOME/.venv/bin/python" -c "import sys; print(sys.base_prefix); assert sys.base_prefix.startswith('$APP_HOME/python')"
@@ -109,7 +113,8 @@ jobs:
       - name: Open the icon
         run: |
           pgrep -x Terminal && echo "Terminal was already running" || true
-          open "$HOME/Applications/rnd-orchestra-workshop.app"
+          # The one on the desktop: where the install's last lines send a student.
+          open "$HOME/Desktop/rnd-orchestra-workshop.app"
           for i in $(seq 1 60); do [ -f "$APP_HOME/state/server.json" ] && break; sleep 1; done
           cat "$APP_HOME/logs/launch.log" || true
           cat "$APP_HOME/logs/workshop.log" || true
@@ -165,8 +170,9 @@ jobs:
 
       - name: Remove it the way the README says
         run: |
-          rm -rf ~/rnd-orchestra-workshop ~/Applications/rnd-orchestra-workshop.app
+          rm -rf ~/rnd-orchestra-workshop ~/Applications/rnd-orchestra-workshop.app ~/Desktop/rnd-orchestra-workshop.app
           test ! -e "$APP_HOME"
+          test ! -e ~/Desktop/rnd-orchestra-workshop.app
           ! pgrep -fl "m workshop"
 
       - uses: actions/upload-artifact@v4

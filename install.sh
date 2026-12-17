@@ -3,8 +3,8 @@
 #
 #   curl -fsSL https://raw.githubusercontent.com/sanghyuk-e/rnd-orchestra-workshop/main/install.sh | bash
 #
-# Everything goes into one folder, ~/rnd-orchestra-workshop, plus one icon in
-# ~/Applications. It needs no administrator, no Node, no Python and no git, and
+# Everything goes into one folder, ~/rnd-orchestra-workshop, plus the icon in
+# ~/Applications and on the desktop. It needs no administrator, no Node, no Python and no git, and
 # it does not edit a shell profile or the PATH. Running it again updates the
 # app and leaves the studies/ folder alone.
 #
@@ -140,7 +140,7 @@ main() {
   # ---- 5. the AI program, the icon ---------------------------------------------
   step 5 "AI 프로그램과 아이콘을 준비합니다."
   if [ -n "$DRY" ]; then
-    would "$PY -m workshop.installer  (AI 프로그램 고르기 · 설치 · ~/Applications 에 아이콘 만들기)"
+    would "$PY -m workshop.installer  (AI 프로그램 고르기 · 설치 · ~/Applications 와 바탕화면에 아이콘 만들기)"
   else
     # This script arrived on standard input (`curl | bash`), so a question has
     # to be asked of the terminal itself.

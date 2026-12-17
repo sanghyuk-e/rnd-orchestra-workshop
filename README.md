@@ -36,7 +36,7 @@ powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/san
 
 ## 켜기
 
-- 맥: Finder 에서 홈 폴더 안의 「응용 프로그램」 을 열고 **rnd-orchestra-workshop** 을 엽니다. Spotlight(⌘ + 스페이스)에서 이름으로 찾아도 됩니다.
+- 맥: 바탕화면의 **rnd-orchestra-workshop** 을 엽니다. 설치가 끝날 때 Finder 창에 그 아이콘을 보여 드립니다. Spotlight(⌘ + 스페이스)에서 이름으로 찾아도 됩니다.
 - Windows: 바탕 화면이나 시작 메뉴의 **rnd-orchestra-workshop** 을 엽니다.
 
 브라우저에 화면이 열립니다. 이미 켜져 있을 때 다시 열면 같은 화면이 한 번 더 열립니다.
@@ -111,7 +111,7 @@ powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/san
    - 맥: 홈 폴더의 `rnd-orchestra-workshop` 폴더
    - Windows: 사용자 폴더(`C:\Users\이름`)의 `rnd-orchestra-workshop` 폴더
 3. 아이콘을 지웁니다.
-   - 맥: 홈 폴더 「응용 프로그램」 안의 `rnd-orchestra-workshop`
+   - 맥: 바탕화면의 `rnd-orchestra-workshop`, 그리고 홈 폴더 안 `Applications` 폴더의 같은 이름
    - Windows: 바탕 화면과 시작 메뉴의 `rnd-orchestra-workshop` 바로 가기
 
 <details>
@@ -127,7 +127,7 @@ powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/san
 터미널에서 한 번에 지우려면(맥):
 
 ```
-rm -rf ~/rnd-orchestra-workshop ~/Applications/rnd-orchestra-workshop.app
+rm -rf ~/rnd-orchestra-workshop ~/Applications/rnd-orchestra-workshop.app ~/Desktop/rnd-orchestra-workshop.app
 ```
 
 </details>

@@ -22,6 +22,8 @@ FAKE_CLI = Path(__file__).resolve().parent / "fake_cli.py"
 _SESSION_HOME = tempfile.mkdtemp(prefix="workshop-tests-")
 os.environ["WORKSHOP_HOME"] = _SESSION_HOME
 os.environ["WORKSHOP_NO_BROWSER"] = "1"
+# The installer opens a Finder window on the icon it made; never from a test.
+os.environ["WORKSHOP_NO_LAUNCH"] = "1"
 
 
 @pytest.fixture(autouse=True)
@@ -30,6 +32,7 @@ def app_home(tmp_path, monkeypatch) -> Path:
     home.mkdir()
     monkeypatch.setenv("WORKSHOP_HOME", str(home))
     monkeypatch.setenv("WORKSHOP_NO_BROWSER", "1")
+    monkeypatch.setenv("WORKSHOP_NO_LAUNCH", "1")
     return home
 
 

@@ -512,18 +512,49 @@ def make_windows_shortcuts(app_home: Path) -> tuple[list[str], str]:  # pragma: 
 
 
 def make_icons(app_home: Path, platform: str = sys.platform, user_home: Path | None = None) -> tuple[list[str], str]:
-    """The way in. Returns the paths made, and why not when there are none."""
+    """The way in. Returns the paths made, and why not when there are none.
+
+    On a Mac, two copies of the same small bundle: ``~/Applications`` (where
+    Spotlight and Launchpad look) and the **desktop**, which is where a student
+    looks. Finder's sidebar 「응용 프로그램」 is ``/Applications``, not the one
+    in the home folder, and a student told to open the latter did not find it.
+    The desktop copy is a whole bundle rather than a link, so it carries its
+    icon without an arrow on it. A desktop that cannot be written to (the
+    system asks the student first, and they may say no) leaves the other one.
+    """
     user_home = user_home or Path.home()
     if platform == "darwin":
         dest = user_home / "Applications"
         dest.mkdir(parents=True, exist_ok=True)
-        return [str(make_mac_app(app_home, dest))], ""
+        made = [str(make_mac_app(app_home, dest))]
+        try:
+            desktop = user_home / "Desktop"
+            desktop.mkdir(exist_ok=True)
+            made.append(str(make_mac_app(app_home, desktop)))
+        except OSError as exc:
+            say(f"  바탕화면에 아이콘을 만들지 못했습니다({exc.strerror or exc}). 응용 프로그램 폴더의 것을 씁니다.")
+        return made, ""
     if platform == "win32":  # pragma: no cover - runs on Windows
         return make_windows_shortcuts(app_home)
     return [], "이 운영체제에서는 아이콘을 만들지 않습니다."
 
 
 # --- the record -----------------------------------------------------------------
+
+
+def desktop_icon(icons: list[str], user_home: Path | None = None) -> str | None:
+    """The icon made on the desktop, when there is one."""
+    desktop = (user_home or Path.home()) / "Desktop"
+    return next((item for item in icons if Path(item).parent == desktop), None)
+
+
+def reveal(path: str) -> bool:  # pragma: no cover - opens a Finder window
+    """Open a Finder window with ``path`` selected."""
+    try:
+        return subprocess.run(["/usr/bin/open", "-R", path], stdin=subprocess.DEVNULL, capture_output=True,
+                              check=False, timeout=30).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
 
 
 def write_record(app_home: Path, icons: list[str], ai: str) -> None:
@@ -609,11 +640,21 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     say("설치를 마쳤습니다." if not args.dry_run else "미리 보기를 마쳤습니다. 아무것도 바꾸지 않았습니다.")
     if sys.platform == "darwin":
-        say(f"  켜기: Finder 의 「응용 프로그램」(홈 폴더 안)에서 {ICON_NAME} 을 엽니다.")
+        on_desktop = desktop_icon(icons)
+        if on_desktop:
+            say(f"  켜기: 바탕화면의 {ICON_NAME} 을 엽니다.")
+            # Shown rather than described: a Finder window with the icon
+            # selected. Not when the install was told not to open anything.
+            if not args.dry_run and not os.environ.get("WORKSHOP_NO_LAUNCH") and reveal(on_desktop):
+                say("  Finder 창에 그 아이콘을 보여 드렸습니다.")
+        else:
+            say(f"  켜기: Spotlight(⌘ + 스페이스)에 {ICON_NAME} 을 적어 찾고 엽니다.")
     elif sys.platform == "win32":
         say(f"  켜기: 바탕 화면이나 시작 메뉴의 {ICON_NAME} 을 엽니다.")
     say("  끄기: 화면 오른쪽 위의 「끄기」를 누릅니다.")
     say(f"  지우기: 앱 폴더({app_home})와 아이콘을 지웁니다.")
+    for item in icons:
+        say(f"    아이콘: {item}")
     return 0
 
 

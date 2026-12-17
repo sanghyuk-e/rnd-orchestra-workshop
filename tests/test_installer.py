@@ -335,3 +335,58 @@ def test_the_libraries_are_loaded_once_the_way_a_script_loads_them(tmp_path, mon
     # Every library an analysis script may import is in the list.
     assert {m.split(".")[0] for m in installer.WARM_MODULES} >= {
         "numpy", "pandas", "scipy", "sklearn", "statsmodels", "lifelines", "matplotlib"}
+
+
+# --- the Mac's two icons -------------------------------------------------------------
+
+
+def test_a_mac_gets_its_icon_on_the_desktop_as_well(app_home, tmp_path):
+    user = tmp_path / "user"
+    (user / "Desktop").mkdir(parents=True)
+    made, why = installer.make_icons(app_home, platform="darwin", user_home=user)
+    assert why == ""
+    assert made == [str(user / "Applications" / "rnd-orchestra-workshop.app"),
+                    str(user / "Desktop" / "rnd-orchestra-workshop.app")]
+    for item in made:
+        launcher = Path(item) / "Contents" / "MacOS" / "launch"
+        assert os.access(launcher, os.X_OK) and str(app_home) in launcher.read_text(encoding="utf-8")
+        # A whole bundle, not a link: it carries its own icon.
+        assert not Path(item).is_symlink() and (Path(item) / "Contents" / "Resources" / "icon.icns").is_file()
+    assert installer.desktop_icon(made, user) == made[1]
+
+
+def test_a_desktop_that_cannot_be_written_leaves_the_applications_icon(app_home, tmp_path, capsys):
+    user = tmp_path / "user"
+    user.mkdir()
+    (user / "Desktop").write_text("not a folder", encoding="utf-8")  # what a refused folder looks like here
+    made, why = installer.make_icons(app_home, platform="darwin", user_home=user)
+    assert why == "" and made == [str(user / "Applications" / "rnd-orchestra-workshop.app")]
+    assert "바탕화면에 아이콘을 만들지 못했습니다" in capsys.readouterr().out
+    assert installer.desktop_icon(made, user) is None
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="the Mac's closing lines")
+def test_the_mac_install_ends_on_the_desktop_icon_and_shows_it_in_finder(app_home, tmp_path, monkeypatch, capsys):
+    desktop_app = str(Path.home() / "Desktop" / "rnd-orchestra-workshop.app")
+    monkeypatch.setattr(installer, "make_icons", lambda *_a, **_k: (["/x/Applications/a.app", desktop_app], ""))
+    monkeypatch.setattr(installer, "warm_libraries", lambda *_a, **_k: (True, 0.0))
+    shown = []
+    monkeypatch.setattr(installer, "reveal", lambda path: shown.append(path) or True)
+    monkeypatch.delenv("WORKSHOP_NO_LAUNCH")
+    assert installer.main(["--ai", "none"]) == 0
+    out = capsys.readouterr().out
+    assert "켜기: 바탕화면의 rnd-orchestra-workshop 을 엽니다." in out
+    assert "홈 폴더 안" not in out and "「응용 프로그램」" not in out
+    assert shown == [desktop_app] and "Finder 창에 그 아이콘을 보여 드렸습니다." in out
+    # Both icons are in the record, so both are named for removing.
+    assert installer.previous_icons(app_home) == ["/x/Applications/a.app", desktop_app]
+    assert f"아이콘: {desktop_app}" in out
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="the Mac's closing lines")
+def test_no_finder_window_when_the_install_is_told_not_to_open_anything(app_home, monkeypatch, capsys):
+    desktop_app = str(Path.home() / "Desktop" / "rnd-orchestra-workshop.app")
+    monkeypatch.setattr(installer, "make_icons", lambda *_a, **_k: ([desktop_app], ""))
+    monkeypatch.setattr(installer, "warm_libraries", lambda *_a, **_k: (True, 0.0))
+    monkeypatch.setattr(installer, "reveal", lambda path: pytest.fail("a Finder window was opened"))
+    assert installer.main(["--ai", "none"]) == 0
