@@ -44,6 +44,13 @@ main() {
   step() { STEP_T0=$SECONDS; say ""; say "[$1/5] $2"; }
   timed() { say "[time] $1 $((SECONDS - STEP_T0))s"; }
   would() { say "  (미리 보기) $*"; }
+  # uv's own installer ends with "WARN: The following commands are shadowed by
+  # other commands in your PATH: uv uvx" when the student already has another
+  # uv on their PATH. The app only ever calls its own uv by full path, so that
+  # one line says nothing about this install -- and it frightens a student.
+  # It alone is dropped; every other line the installer writes to stderr (any
+  # other warning, an error) goes through as it was.
+  drop_shadow_note() { /usr/bin/grep -v -F 'are shadowed by other commands in your PATH' >&2 || true; }
 
   if [ "$(/usr/bin/uname -s)" != "Darwin" ]; then
     say "이 설치 명령은 macOS 용입니다. Windows 에서는 안내서의 PowerShell 명령을 사용해 주십시오." >&2
@@ -82,8 +89,13 @@ main() {
     /bin/mkdir -p "$APP_HOME/bin"
     # UV_UNMANAGED_INSTALL: into this folder, no profile edit, no PATH edit,
     # no self-updater.
-    "$CURL" -LsSf "https://astral.sh/uv/$UV_VERSION/install.sh" \
-      | /usr/bin/env UV_UNMANAGED_INSTALL="$APP_HOME/bin" /bin/sh >/dev/null
+    local uv_errs="$APP_HOME/bin/.uv-install.err"
+    if ! "$CURL" -LsSf "https://astral.sh/uv/$UV_VERSION/install.sh" \
+        | /usr/bin/env UV_UNMANAGED_INSTALL="$APP_HOME/bin" /bin/sh >/dev/null 2>"$uv_errs"; then
+      drop_shadow_note <"$uv_errs"; /bin/rm -f "$uv_errs"
+      say "uv 를 받지 못했습니다. 인터넷 연결을 확인한 뒤 다시 실행해 주십시오." >&2; return 1
+    fi
+    drop_shadow_note <"$uv_errs"; /bin/rm -f "$uv_errs"
     [ -x "$UV" ] || { say "uv 를 받지 못했습니다. 인터넷 연결을 확인한 뒤 다시 실행해 주십시오." >&2; return 1; }
   fi
   timed uv

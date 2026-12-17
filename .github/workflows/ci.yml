@@ -72,10 +72,19 @@ jobs:
       - name: Install (the one-liner's script, bare PATH, both AI programs)
         run: |
           # `env -i`: nothing of the runner's own tools -- no node, no python,
-          # no git, no brew -- is on the PATH the installer sees.
-          env -i HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin LANG=ko_KR.UTF-8 \
+          # no git, no brew -- is on the PATH the installer sees. Except one
+          # thing, first: another uv, which a student who already uses uv has,
+          # and which makes uv's own installer warn that it is "shadowed".
+          mkdir -p "$RUNNER_TEMP/another-uv"
+          for name in uv uvx; do
+            printf '#!/bin/sh\necho "uv 0.0.1"\n' > "$RUNNER_TEMP/another-uv/$name"
+            chmod +x "$RUNNER_TEMP/another-uv/$name"
+          done
+          env -i HOME="$HOME" PATH="$RUNNER_TEMP/another-uv:/usr/bin:/bin:/usr/sbin:/sbin" LANG=ko_KR.UTF-8 \
             WORKSHOP_REF="$WORKSHOP_REF" WORKSHOP_AI=both WORKSHOP_NO_LAUNCH=1 \
             /bin/bash < install.sh 2>&1 | tee "$RUNNER_TEMP/install.log"
+          echo "check: no_shadow_warning"
+          ! grep -q "shadowed" "$RUNNER_TEMP/install.log"
 
       - name: After - what it cost, what it touched
         run: |
@@ -190,6 +199,10 @@ jobs:
           $script = "$env:GITHUB_WORKSPACE\install.ps1"
           & powershell -NoProfile -ExecutionPolicy Bypass -Command "Get-Content -Raw -LiteralPath '$script' | Invoke-Expression" | Tee-Object -FilePath "$env:RUNNER_TEMP\install.log"
           if ($LASTEXITCODE -ne 0) { throw "install.ps1 ended with $LASTEXITCODE" }
+          # uv's Windows installer has no "shadowed by other commands" check
+          # (read in astral.sh/uv/0.13.13/install.ps1); this keeps it so.
+          Write-Host 'check: no_shadow_warning'
+          if (Select-String -LiteralPath "$env:RUNNER_TEMP\install.log" -SimpleMatch 'shadowed') { throw 'uv warned about another uv' }
 
       - name: After - what it cost, what it touched
         run: |

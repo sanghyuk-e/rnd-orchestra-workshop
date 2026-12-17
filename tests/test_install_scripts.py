@@ -102,6 +102,44 @@ def test_install_sh_never_removes_the_studies_folder():
         assert target in ('"$NEW"', '"$APP_HOME/.app.old"'), f"only the staging copies of app/ are removed, not {target}"
 
 
+#: What uv's own installer (astral.sh/uv/0.13.13/install.sh, `check_for_shadowed_bins`)
+#: writes to stderr when another uv is earlier on the student's PATH -- with the
+#: `tput` colour it uses on a terminal, and without.
+SHADOW_LINES = (
+    "WARN: The following commands are shadowed by other commands in your PATH: uv uvx",
+    "\x1b[31mWARN\x1b(B\x1b[m: The following commands are shadowed by other commands in your PATH: uv uvx",
+)
+#: Lines the same installer may write that the student must still see.
+KEPT_LINES = (
+    "downloading uv 0.13.13 aarch64-apple-darwin",
+    "WARN: something else entirely",
+    "ERROR: could not find a release",
+)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="runs the bash function")
+def test_install_sh_drops_uvs_shadow_warning_and_nothing_else():
+    """The app calls its own uv by full path, so "another uv is on your PATH"
+    is about nothing it does -- and it frightens a student. That one line goes;
+    every other line of uv's installer, a warning or an error, comes through."""
+    text = SH.read_text(encoding="utf-8")
+    found = re.search(r"^\s*(drop_shadow_note\(\) \{.*\})\s*$", text, flags=re.M)
+    assert found, "install.sh has no drop_shadow_note"
+    sample = "\n".join([KEPT_LINES[0], SHADOW_LINES[0], KEPT_LINES[1], SHADOW_LINES[1], KEPT_LINES[2]]) + "\n"
+    done = subprocess.run(["/bin/bash", "-c", f"set -euo pipefail\n{found.group(1)}\ndrop_shadow_note"],
+                          input=sample, capture_output=True, text=True, timeout=30, check=False)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout == ""
+    assert done.stderr.splitlines() == list(KEPT_LINES)
+    # ...and with nothing left to say it is still a success, under `set -e`.
+    quiet = subprocess.run(["/bin/bash", "-c", f"set -euo pipefail\n{found.group(1)}\ndrop_shadow_note"],
+                           input=SHADOW_LINES[0] + "\n", capture_output=True, text=True, timeout=30, check=False)
+    assert quiet.returncode == 0 and quiet.stderr == ""
+    # It is what uv's installer's stderr goes through.
+    assert re.search(r'/bin/sh >/dev/null 2>"\$uv_errs"', text)
+    assert text.count('drop_shadow_note <"$uv_errs"') == 2, "both the success and the failure path"
+
+
 def test_install_ps1_is_ascii_only():
     """PowerShell 5.1 reads a BOM-less file in the ANSI code page."""
     raw = PS1.read_bytes()

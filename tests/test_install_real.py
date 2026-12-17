@@ -32,11 +32,23 @@ def _du_mb(path: Path) -> float:
     return int(out.split()[0]) / 1024 if out.split() else 0.0
 
 
+def _decoy_uv(home: Path) -> Path:
+    """Another uv, earlier on the PATH -- what a student who already uses uv has.
+    uv's own installer then warns that the commands are shadowed."""
+    folder = home.parent / "another-uv"
+    folder.mkdir(exist_ok=True)
+    for name in ("uv", "uvx"):
+        (folder / name).write_text("#!/bin/sh\necho 'uv 0.0.1'\n", encoding="utf-8")
+        (folder / name).chmod(0o755)
+    return folder
+
+
 def _install(home: Path, ai: str) -> str:
     env = {
         "HOME": str(home),
-        # What a machine with nothing installed has. No node, no python, no git, no brew.
-        "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
+        # What a machine with nothing installed has. No node, no python, no
+        # git, no brew -- and, first, another uv.
+        "PATH": f"{_decoy_uv(home)}:/usr/bin:/bin:/usr/sbin:/sbin",
         "WORKSHOP_SOURCE_DIR": str(ROOT),
         "WORKSHOP_AI": ai,
         "WORKSHOP_NO_LAUNCH": "1",
@@ -45,7 +57,9 @@ def _install(home: Path, ai: str) -> str:
     done = subprocess.run(["/bin/bash"], input=(ROOT / "install.sh").read_text(encoding="utf-8"), env=env,
                           capture_output=True, text=True, timeout=1800, check=False)
     print(done.stdout)
+    print(done.stderr)
     assert done.returncode == 0, done.stdout[-3000:] + done.stderr[-3000:]
+    assert "shadowed" not in done.stdout + done.stderr, "uv's warning about another uv reached the student"
     return done.stdout
 
 
