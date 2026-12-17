@@ -104,9 +104,10 @@ def test_three_failed_runs_stop_the_study_and_say_so(place):
 def test_the_ai_call_limit_stops_the_study_and_says_which(place):
     limits = flow.Limits(calls=3)
     outcome = _study(place, "code_broken", limits=limits)
-    assert outcome.state["limit"] == "calls"
-    assert outcome.stopped == "AI 호출 상한(3회)에 닿아 멈췄습니다. 새 연구로 시작해 주십시오."
-    assert outcome.state["stages"]["code"]["calls"] == [2, 3]
+    # The third call is the write-up's, so the code stage stops after its second.
+    assert outcome.state["limit"] == "calls_reserve"
+    assert outcome.stopped == "AI 호출 상한(3회) 가운데 정리 글 몫 1회만 남아 멈췄습니다. 새 연구로 시작해 주십시오."
+    assert outcome.state["stages"]["code"]["calls"] == [2]
 
 
 def test_a_script_over_its_time_is_stopped_and_counted(place):
@@ -131,6 +132,10 @@ def test_the_gate_waits_with_no_thread_and_a_desk_carries_on(place):
                      home=place["home"])
     study = desk.start(QUESTION, "fake")
     _wait(lambda: desk.view(study.folder.name)["status"] == "gate")
+    # The thread writes the gate down and then returns: a moment, not a wait.
+    deadline = time.monotonic() + 5
+    while desk.running() and time.monotonic() < deadline:
+        time.sleep(0.05)
     assert not desk.running(), "a study at its gate holds no thread"
     # Another desk -- the app started again -- finds the same gate on disk.
     again = flow.Desk(place["studies"], lambda tool: FakeAgent("revise"), data_file=place["data"] / "cohort.csv",
@@ -205,3 +210,65 @@ def test_turning_the_app_off_ends_a_script_that_is_still_running(tmp_path):
     waiter.join(30)
     assert not waiter.is_alive() and time.monotonic() - started < 30
     assert done["r"].exit_code != 0 and not procs._LIVE
+
+
+# --- the gate offers only a way that ends in a write-up ------------------------------
+
+
+def test_after_two_rounds_the_gate_no_longer_offers_a_third_and_the_study_is_written_up(place):
+    """What a student did: 「방법을 바꿔 다시」 twice. A round is three calls, so the
+    third round stopped at the cap of eight with no write-up at all."""
+    outcome = _study(place, "revise", choices=("revise", "revise"))
+    state = outcome.state
+    assert state["status"] == "done", state["stopped"]
+    assert [r["choice"] for r in state["rounds"]] == ["revise", "write_up"]
+    assert state["stages"]["summary"]["state"] == "done"
+    assert flow.revise_problem(6, 8).startswith("남은 AI 호출 2회로는 방법을 바꿔 다시 돌 수 없습니다")
+    assert "「그대로 정리」로 지금 결과를 정리할 수 있습니다" in flow.revise_problem(6, 8)
+    assert flow.revise_problem(4, 8) == ""
+
+
+def test_the_gate_says_whether_it_can_offer_a_new_round_and_refuses_one_it_cannot(place):
+    desk = flow.Desk(place["studies"], lambda tool: FakeAgent("revise"), data_file=place["data"] / "cohort.csv",
+                     home=place["home"])
+    study = desk.start(QUESTION, "fake")
+    _wait(lambda: desk.view(study.folder.name)["status"] == "gate")
+    first = desk.view(study.folder.name)
+    assert first["revise"] == {"allowed": True, "why": ""}
+    desk.decide(study.folder.name, "revise")
+    _wait(lambda: desk.view(study.folder.name)["status"] == "gate")
+    second = desk.view(study.folder.name)
+    assert second["calls_used"] == 6 and second["revise"]["allowed"] is False
+    assert "남은 AI 호출 2회로는" in second["revise"]["why"]
+    with pytest.raises(ValueError, match="방법을 바꿔 다시 돌 수 없습니다"):
+        desk.decide(study.folder.name, "revise")
+    desk.decide(study.folder.name, "write_up")
+    _wait(lambda: desk.view(study.folder.name)["status"] == "done")
+
+
+def test_a_new_round_that_runs_out_of_calls_is_written_up_from_the_round_before(place):
+    """Round one: design, code that fails, its fix, review -- four calls, so a new
+    round is offered. Round two fails its first script too, and the fix leaves no
+    call for the review: the study goes back to round one and writes that up,
+    rather than reaching a gate with nothing left or stopping with no write-up."""
+    outcome = _study(place, "code_error", choices=("revise",))
+    state = outcome.state
+    assert state["status"] == "done", state["stopped"]
+    assert [r["choice"] for r in state["rounds"]] == ["revise", "out_of_calls"]
+    assert state["round"] == 1
+    assert state["stages"]["summary"]["notice"] == flow.FALL_BACK
+    assert [s["stage"] for s in outcome.stages][-1] == "summary"
+    # The write-up is round one's: its review, its runs, and its result files back on disk.
+    assert state["stages"]["review"]["calls"] == [4]
+    assert [r["outcome"] for r in state["stages"]["code"]["runs"]] == ["failed", "ok"]
+    assert (outcome.study / "results" / "metrics.json").is_file()
+    assert state["stages"]["summary"]["missing_numbers"] == []
+    ledger = (outcome.study / "logs" / "ai_calls.jsonl").read_text(encoding="utf-8").splitlines()
+    assert len(ledger) == 8 and json.loads(ledger[-1])["stage"] == "summary"
+
+
+def test_no_stage_but_the_write_up_spends_the_last_call(place):
+    outcome = _study(place, "code_broken", limits=flow.Limits(calls=4))
+    # design 1, code 2, fix 3 -- the fourth is the write-up's, so the second fix is not asked.
+    assert outcome.state["limit"] == "calls_reserve"
+    assert outcome.state["stages"]["code"]["calls"] == [2, 3]

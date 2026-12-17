@@ -95,7 +95,7 @@ uv run python tests/cohort_checks.py      # 예시 주제 다섯의 숫자(--see
 ## 화면과 서버의 연구 길
 
 - `POST /api/study/start {question}` → `flow.Desk.start` 가 스레드 하나에서 연구를 돌리고 바로 답합니다. 화면은 `GET /api/study?id=` 를 돌 때마다 1초, 아니면 3초마다 되묻습니다.
-- `POST /api/study/decide {id, choice}` — 관문의 「그대로 정리」(`write_up`) · 「방법을 바꿔 다시」(`revise`).
+- `POST /api/study/decide {id, choice}` — 관문의 「그대로 정리」(`write_up`) · 「방법을 바꿔 다시」(`revise`). 「방법을 바꿔 다시」는 남은 AI 호출이 `flow.REVISE_CALLS`(설계 · 코드 · 검토 · 정리, 4회) 이상일 때만 화면에 나오고 서버도 그때만 받습니다(`GET /api/study` 의 `revise`). 정리 아닌 단계는 마지막 1회를 정리 몫으로 남기며(`SUMMARY_RESERVE`), 새 바퀴가 검토 전에 호출을 다 쓰면 앞 바퀴로 돌아가 그것을 정리합니다(`flow.FALL_BACK`, 앞 바퀴 결과 파일은 `rounds/round_<n>/results` 에 둡니다).
 - `GET /api/study/call?id=&n=` — 「AI 에게 보낸 것 보기」. 화면이 이름 붙일 수 있는 것은 연구 id(그 연구 폴더에 `study.json` 이 있어야 함) · 호출 번호 · 그림 파일 이름(`이름.png`, PNG 머리)뿐이고, 경로를 이어 붙이지 않습니다.
 - `POST /api/study/open {id}` — 연구 폴더 열기(Finder · 탐색기).
 - 「끄기」 는 진행 중인 연구를 멈추고, 돌고 있는 스크립트를 `procs.end_children` 로 끝냅니다(스크립트의 시계는 기다리는 스레드의 것이라 앱이 꺼지면 함께 사라지므로).

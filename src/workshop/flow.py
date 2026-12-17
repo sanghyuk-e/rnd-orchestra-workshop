@@ -27,9 +27,11 @@ counted, since that is the part of the class the study is for.
 
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import os
+import shutil
 import threading
 import time
 from collections.abc import Callable, Collection
@@ -56,6 +58,28 @@ STUDY_S = 20 * 60
 
 CHOICES = ("write_up", "revise")
 
+#: The fewest AI calls a 「방법을 바꿔 다시」 needs to reach a write-up: one for each
+#: stage of a new round, and the write-up. The gate offers it only when that many
+#: are left, so that either of its buttons ends in a write-up.
+REVISE_CALLS = len(STAGES)
+
+#: Kept back for the write-up: no other stage may spend the study's last call.
+SUMMARY_RESERVE = 1
+
+#: When a new round runs out of calls before its review, the write-up is made
+#: from the round before it -- the one the student chose to leave.
+FALL_BACK = ("AI 호출이 모자라 바꾼 방법을 끝까지 돌리지 못했습니다. 앞 바퀴의 설계 · 결과 · 검토로 정리합니다.")
+ROUNDS_DIR = "rounds"
+
+
+def revise_problem(calls_used: int, limits_calls: int) -> str:
+    """Why the gate cannot offer 「방법을 바꿔 다시」, or "" when it can."""
+    left = max(0, limits_calls - calls_used)
+    if left >= REVISE_CALLS:
+        return ""
+    return (f"남은 AI 호출 {left}회로는 방법을 바꿔 다시 돌 수 없습니다(설계부터 정리까지 {REVISE_CALLS}회가 필요합니다). "
+            "「그대로 정리」로 지금 결과를 정리할 수 있습니다.")
+
 #: A study folder's name: what `Desk.start` makes, and all the page may name.
 ID_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.")
 
@@ -74,6 +98,9 @@ def limit_text(kind: str, limits: Limits) -> str:
     minutes = int(limits.study_s // 60)
     return {
         "calls": f"AI 호출 상한({limits.calls}회)에 닿아 멈췄습니다. 새 연구로 시작해 주십시오.",
+        # Every stage but the write-up stops one call short of the cap (`SUMMARY_RESERVE`).
+        "calls_reserve": (f"AI 호출 상한({limits.calls}회) 가운데 정리 글 몫 {SUMMARY_RESERVE}회만 남아 멈췄습니다. "
+                          "새 연구로 시작해 주십시오."),
         "fixes": (f"코드 실행이 {limits.failures}번 실패해 멈췄습니다(처음 한 번과 고쳐서 다시 "
                   f"{limits.failures - 1}번). 새 연구로 시작해 주십시오."),
         "study_time": (f"연구 하나에 쓸 수 있는 시간({minutes}분)을 다 써서 멈췄습니다. "
@@ -242,7 +269,13 @@ class Study:
                 if self.cancelled.is_set():
                     self._stop(CANCELLED)
                     break
-                steps[self.state["stage"]]()
+                try:
+                    steps[self.state["stage"]]()
+                except _Limit as hit:
+                    if hit.kind == "calls_reserve" and self._can_fall_back():
+                        self._fall_back()
+                        continue
+                    raise
         except _Cancelled:
             self._stop(CANCELLED)
         except _Limit as hit:
@@ -265,15 +298,28 @@ class Study:
             raise ValueError("이 연구는 지금 선택을 기다리고 있지 않습니다.")
         if choice not in CHOICES:
             raise ValueError("알 수 없는 선택입니다.")
+        if choice == "revise":
+            problem = revise_problem(base.calls_used(self.folder), self.limits.calls)
+            if problem:
+                raise ValueError(problem)
         stages = self.state["stages"]
-        self.state["rounds"].append({
+        entry = {
             "round": self.state["round"],
             "design": stages["design"]["reply"],
             "review": stages["review"]["reply"],
             "runs": stages["code"]["runs"],
             "choice": choice,
             "decided_at": _now(),
-        })
+        }
+        if choice == "revise":
+            # What a write-up of this round needs, should the next one run out
+            # of calls: the three stages as they stand, and the result files.
+            entry["stages"] = copy.deepcopy({k: stages[k] for k in ("design", "code", "review")})
+            kept = self.folder / ROUNDS_DIR / f"round_{self.state['round']}" / runner.RESULTS_DIR
+            shutil.rmtree(kept, ignore_errors=True)
+            if (self.folder / runner.RESULTS_DIR).is_dir():
+                shutil.copytree(self.folder / runner.RESULTS_DIR, kept)
+        self.state["rounds"].append(entry)
         if choice == "write_up":
             self.state["stage"] = "summary"
         else:
@@ -306,6 +352,39 @@ class Study:
         self.state.update({"status": "stopped", "stopped": text, "limit": limit, "detail": detail[:600]})
         self.say(f"멈춤: {text}")
 
+    def _can_fall_back(self) -> bool:
+        rounds = self.state.get("rounds") or []
+        return (self.state.get("stage") in ("design", "code", "review") and bool(rounds)
+                and rounds[-1].get("choice") == "revise" and bool(rounds[-1].get("stages"))
+                and base.calls_used(self.folder) < self.limits.calls)
+
+    def _fall_back(self) -> None:
+        """A new round ran out of calls: write up the round before it instead."""
+        stage = self.state["stage"]
+        if self.state["stages"][stage]["state"] == "running":
+            self._leave(stage, "stopped")
+        stages = self.state["stages"]
+        previous = self.state["rounds"][-1]
+        self.state["rounds"].append({
+            "round": self.state["round"],
+            "design": stages["design"]["reply"],
+            "runs": stages["code"]["runs"],
+            "choice": "out_of_calls",
+            "decided_at": _now(),
+        })
+        for key, record in previous["stages"].items():
+            stages[key] = copy.deepcopy(record)
+        self.state["round"] = previous["round"]
+        results = self.folder / runner.RESULTS_DIR
+        kept = self.folder / ROUNDS_DIR / f"round_{previous['round']}" / runner.RESULTS_DIR
+        shutil.rmtree(results, ignore_errors=True)
+        if kept.is_dir():
+            shutil.copytree(kept, results)
+        stages["summary"]["notice"] = FALL_BACK
+        self.state["stage"] = "summary"
+        self.say(f"[fall back] {FALL_BACK}")
+        self.save()
+
     def _context_text(self) -> str:
         if self._context is None:
             codebook_path = self.data_file.parent / "codebook.md"
@@ -329,10 +408,12 @@ class Study:
         before = base.calls_used(self.folder)
         timeout = min(base.CALL_TIMEOUT_S, remaining)
         try:
+            # Every stage but the write-up leaves the study's last call to it.
+            cap = self.limits.calls - (0 if stage == "summary" else SUMMARY_RESERVE)
             reply = base.call(self.agent, stage=stage, instructions=prompts.instructions(stage), prompt=prompt,
-                              study_dir=self.folder, max_calls=self.limits.calls, timeout=timeout)
+                              study_dir=self.folder, max_calls=cap, timeout=timeout)
         except base.BudgetExceeded as exc:
-            raise _Limit("calls") from exc
+            raise _Limit("calls" if stage == "summary" else "calls_reserve") from exc
         except base.CallTimeout:
             if timeout < base.CALL_TIMEOUT_S:
                 raise _Limit("study_time") from None
@@ -454,6 +535,10 @@ def with_counts(folder: Path, data: dict) -> dict:
     """``data`` with what the ledgers say: AI calls used, script runs failed, and the clock."""
     data = dict(data)
     data["calls_used"] = base.calls_used(folder)
+    if data.get("status") == "gate":
+        calls = int((data.get("limits") or {}).get("calls") or base.MAX_CALLS)
+        problem = revise_problem(data["calls_used"], calls)
+        data["revise"] = {"allowed": not problem, "why": problem}
     data["failures"] = runner.failures(folder)
     data["now"] = time.time()
     data["folder"] = str(folder)

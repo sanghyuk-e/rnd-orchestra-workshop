@@ -393,13 +393,16 @@ function buildGate() {
   const writeUp = el("button", { type: "button", class: "btn", text: "그대로 정리", "data-testid": "gate-write-up" });
   const revise = el("button", { type: "button", class: "btn quiet", text: "방법을 바꿔 다시", "data-testid": "gate-revise" });
   const error = el("p", { class: "error", role: "alert", hidden: true });
+  const why = el("p", { class: "note-line", "data-testid": "gate-revise-why", hidden: true });
+  const reviseNote = el("p", { class: "note-line", text: "「방법을 바꿔 다시」를 고르면 검토가 지적한 것을 설계 단계에 함께 보냅니다." });
   const card = el("section", { class: "card gate", "data-testid": "gate-card", hidden: true }, [
     el("div", { class: "card-head" }, [el("h3", { text: "다음 단계 고르기" }),
                                        el("span", { class: "badge", "data-state": "login", text: "선택을 기다립니다" })]),
     el("p", { class: "lead", text: "결과 검토를 읽고, 이대로 정리할지 방법을 바꿔 설계부터 다시 할지 고릅니다." }),
     text,
     el("div", { class: "row" }, [writeUp, revise]),
-    el("p", { class: "note-line", text: "「방법을 바꿔 다시」를 고르면 검토가 지적한 것을 설계 단계에 함께 보냅니다." }),
+    why,
+    reviseNote,
     error,
   ]);
   const choose = (choice) => async () => {
@@ -418,7 +421,7 @@ function buildGate() {
   };
   writeUp.addEventListener("click", choose("write_up"));
   revise.addEventListener("click", choose("revise"));
-  cards.gate = { card, text };
+  cards.gate = { card, text, revise, why, reviseNote };
   return card;
 }
 
@@ -625,6 +628,12 @@ function drawStudy(study) {
   for (const [key] of STAGES) drawStage(key, study);
   const gate = cards.gate;
   gate.card.hidden = study.status !== "gate";
+  // Offered only when the calls left can carry a new round to its write-up.
+  const offer = study.revise || { allowed: true, why: "" };
+  gate.revise.hidden = !offer.allowed;
+  gate.reviseNote.hidden = !offer.allowed;
+  gate.why.textContent = offer.why || "";
+  gate.why.hidden = offer.allowed;
   if (study.status === "gate" && study.stages.review.reply) {
     const review = JSON.stringify(study.stages.review.reply);
     if (gate.drawn !== review) {

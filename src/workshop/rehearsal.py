@@ -46,6 +46,11 @@ def run(study: str | Path, agent, *, question: str, data_file: str | Path | None
     answers = list(choices)
     while s.status == "gate":
         choice = answers.pop(0) if answers else "write_up"
+        problem = flow.revise_problem(flow.base.calls_used(s.folder), s.limits.calls) if choice == "revise" else ""
+        if problem:
+            # The page does not offer the button then; the command line says why and writes up.
+            say(f"[gate] {problem}")
+            choice = "write_up"
         say(f"[gate] {choice}")
         s.decide(choice)
         s.run()

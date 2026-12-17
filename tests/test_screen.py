@@ -271,6 +271,7 @@ def test_changing_the_method_at_the_gate_goes_back_to_the_design(study):
     gate = tab.get_by_test_id("gate-card")
     gate.wait_for(timeout=STUDY_WAIT)
     assert tab.get_by_test_id("review-advice").first.inner_text() == "AI 의 권고: 방법을 바꾸기를 권합니다."
+    assert not gate.get_by_test_id("gate-revise-why").is_visible()
     gate.get_by_test_id("gate-revise").click()
     tab.get_by_test_id("round-badge").get_by_text("2번째 설계").wait_for(timeout=STUDY_WAIT)
     gate.wait_for(timeout=STUDY_WAIT)
@@ -282,6 +283,12 @@ def test_changing_the_method_at_the_gate_goes_back_to_the_design(study):
     assert "추적 기간이 다르므로 Cox 모형이나 고정 기간 결과로 바꿔 보십시오." in text
     assert "overclaim (problem)" in text
     assert "AI 호출 4번째" in tab.get_by_test_id("stage-meta-design").inner_text()
+    # Six calls used: a third round would not reach its write-up, so it is not offered.
+    why = gate.get_by_test_id("gate-revise-why")
+    why.wait_for()
+    assert why.inner_text().startswith("남은 AI 호출 2회로는 방법을 바꿔 다시 돌 수 없습니다")
+    assert "「그대로 정리」로 지금 결과를 정리할 수 있습니다" in why.inner_text()
+    assert not gate.get_by_test_id("gate-revise").is_visible()
     gate.get_by_test_id("gate-write-up").click()
     tab.get_by_test_id("study-badge").get_by_text("끝났습니다").wait_for(timeout=STUDY_WAIT)
     assert "AI 호출 7 / 8회" in tab.get_by_test_id("study-counters").inner_text()
