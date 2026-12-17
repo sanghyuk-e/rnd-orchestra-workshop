@@ -129,7 +129,18 @@ jobs:
         run: |
           uv sync --frozen
           uv run playwright install chromium
-          uv run pytest -m installed -s -q tests/test_installed_app.py
+          uv run pytest -m installed -s -q tests/test_installed_app.py -k "not study"
+
+      # The installed app runs one study with the fake AI: question -> design ->
+      # code -> the script under this install's own python, guard and seatbelt
+      # -> review -> write-up, and results/metrics.json and a figure on disk.
+      # Every other job ran its scripts from a checkout or a temporary folder,
+      # and none of them noticed that on a real install not one script started.
+      - name: A study in the installed app, with the fake AI
+        env:
+          WORKSHOP_INSTALLED_HOME: /Users/runner/rnd-orchestra-workshop
+          PYTHONIOENCODING: utf-8
+        run: uv run pytest -m installed -s -q tests/test_installed_app.py -k study
 
       - name: Run it again - an update, with the app running and a study in place
         run: |
@@ -262,8 +273,17 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'uv sync' }
           uv run playwright install chromium
           if ($LASTEXITCODE -ne 0) { throw 'playwright install' }
-          uv run pytest -m installed -s -q tests/test_installed_app.py
+          uv run pytest -m installed -s -q tests/test_installed_app.py -k "not study"
           if ($LASTEXITCODE -ne 0) { throw 'the installed app check failed' }
+
+      # The same study as on the Mac: here the audit hook is the only guard.
+      - name: A study in the installed app, with the fake AI
+        env:
+          PYTHONIOENCODING: utf-8
+        run: |
+          $env:WORKSHOP_INSTALLED_HOME = "$env:USERPROFILE\rnd-orchestra-workshop"
+          uv run pytest -m installed -s -q tests/test_installed_app.py -k study
+          if ($LASTEXITCODE -ne 0) { throw 'the study in the installed app did not reach its write-up' }
 
       - name: Run it again - an update, with the app running and a study in place
         run: |
@@ -367,3 +387,12 @@ jobs:
           & "$appHome\.venv\Scripts\python.exe" -m workshop --stop
           if ($LASTEXITCODE -ne 0) { throw 'the app did not stop' }
           if (Test-Path -LiteralPath "$appHome\state\server.json") { throw 'the state file is still there' }
+
+          # One study through the command-line entrance, the guard reading a
+          # path with Korean letters and a space in it.
+          Write-Host 'check: korean_path_study'
+          $env:WORKSHOP_HOME = $appHome
+          & "$appHome\.venv\Scripts\python.exe" -m workshop.agents
+          if ($LASTEXITCODE -ne 0) { throw 'the study did not reach its write-up' }
+          Remove-Item Env:\WORKSHOP_HOME
+          if (-not (Get-ChildItem -Path "$appHome\studies\*\results\metrics.json")) { throw 'no metrics.json' }

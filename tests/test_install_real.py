@@ -113,6 +113,17 @@ def test_install_start_stop_update_remove(tmp_path):
     xattrs = subprocess.run(["/usr/bin/xattr", "-r", str(bundle)], capture_output=True, text=True, check=False).stdout
     assert "com.apple.quarantine" not in xattrs
 
+    # ---- one study with the fake AI, through the installed python --------------
+    # The command-line entrance: design, code, the script run under the guard
+    # and the seatbelt, review, write-up. The real install failed here while
+    # every other test passed (tests/test_installed_layout.py).
+    study = subprocess.run([str(python), "-m", "workshop.agents"], capture_output=True, text=True, timeout=600,
+                           check=False, env={"HOME": str(home), "PATH": "/usr/bin:/bin", "WORKSHOP_HOME": str(app_home)})
+    print(study.stdout[-1500:])
+    assert study.returncode == 0, study.stdout[-3000:] + study.stderr[-3000:]
+    assert list((app_home / "studies").glob("*/results/metrics.json"))
+    assert list((app_home / "studies").glob("*/results/figures/*.png"))
+
     # ---- start, the way the icon does ---------------------------------------
     launch_env = {"HOME": str(home), "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "WORKSHOP_NO_BROWSER": "1"}
     started = time.monotonic()
