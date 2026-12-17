@@ -11,7 +11,10 @@ process on both systems, the seatbelt or not -- and there is no docker: where
 the text below says ``SANDBOX=docker`` is the boundary, the workshop has no
 boundary at all on Windows, and says so (`runner.WINDOWS_NOTE`). Refusals for
 libraries this venv does not have (lxml, cffi, grpc, uvloop) are kept on
-purpose: a later dependency could bring one in.
+purpose: a later dependency could bring one in. The two copies change
+together: everything from "How it is installed" on is held identical by a
+digest in each repository's tests (`tests/test_guard.py` here,
+`tests/test_data_guard.py` there).
 
 This is the only one of the guards that exists on every operating system: the
 macOS seatbelt profile is macOS's, and on Windows this file is the whole of it.
@@ -81,6 +84,12 @@ exited 0. Three answers, by what the analysis stack needs:
   children stay; where this hook is the only guard they are refused, and the
   runner sets ``JOBLIB_MULTIPROCESSING=0`` so ``n_jobs=-1`` runs in-process
   rather than failing.
+* **Two Windows routes, measured past this hook on a Windows runner**
+  (2026-12-17) -- ``_winapi.CreateFile`` makes a file below python's ``open``
+  and raises only its own event, and ``os.startfile`` has the shell start
+  another program, which is not under this hook. The first is read as a write
+  or a read by its arguments (`_create_file`), the second is refused as a
+  child process.
 
 What was looked at and left alone is in `docs/DEVLOG.md` (v0.4.9): numpy,
 pandas, matplotlib, Pillow, joblib, statsmodels and the rest of ``scipy.io``
@@ -218,10 +227,32 @@ _MUTATE = frozenset(
 _CREATE_AT = frozenset({"os.symlink", "os.link"})
 #: Reading a folder's names rather than a file's bytes.
 _LIST = frozenset({"os.listdir", "os.scandir", "glob.glob", "pathlib.Path.glob"})
-#: Starting another process: it would not be under this hook.
+#: Starting another process: it would not be under this hook. ``os.startfile``
+#: (Windows) hands a path to the shell, which starts whatever program opens
+#: it; ``os.startfile/2`` is the same call with arguments and a folder.
 _SPAWN = frozenset(
-    {"subprocess.Popen", "os.system", "os.exec", "os.posix_spawn", "os.spawn", "os.fork", "pty.spawn"}
+    {"subprocess.Popen", "os.system", "os.exec", "os.posix_spawn", "os.spawn", "os.fork", "pty.spawn",
+     "os.startfile", "os.startfile/2"}
 )
+#: Windows opens -- and makes -- a file through this below python's `open`,
+#: which then raises no `open` event. Its arguments here are (name, desired
+#: access, share mode, creation disposition, flags and attributes).
+_WIN_CREATE_FILE = "_winapi.CreateFile"
+#: Access bits that let the handle change the file or remove it: GENERIC_WRITE,
+#: GENERIC_ALL, MAXIMUM_ALLOWED, FILE_WRITE_DATA, FILE_APPEND_DATA,
+#: FILE_WRITE_EA, FILE_WRITE_ATTRIBUTES, DELETE, WRITE_DAC, WRITE_OWNER.
+_WIN_WRITE_ACCESS = (
+    0x40000000 | 0x10000000 | 0x02000000 | 0x00000002 | 0x00000004
+    | 0x00000010 | 0x00000100 | 0x00010000 | 0x00040000 | 0x00080000
+)
+#: Dispositions that make or empty a file whatever the access asked for:
+#: CREATE_NEW, CREATE_ALWAYS, OPEN_ALWAYS, TRUNCATE_EXISTING. A handle opened
+#: for reading alone with CREATE_NEW still leaves a new, empty file behind.
+_WIN_CREATING = frozenset({1, 2, 4, 5})
+#: FILE_FLAG_DELETE_ON_CLOSE: closing the handle deletes the file.
+_WIN_DELETE_ON_CLOSE = 0x04000000
+#: Named pipes are a namespace of their own, not a folder on a disk.
+_WIN_PIPE_PREFIX = "//./pipe/"
 #: Reaching the network. An analysis script computes over a cohort on disk;
 #: `SANDBOX=docker` already runs with `--network none`, and host mode had
 #: nothing until now.
@@ -429,6 +460,34 @@ class _Guard:
                 text = "/" + text[2:].partition("/")[2]
         self.check_path(event, text, writing=writing)
 
+    def _create_file(self, event: str, args: tuple) -> None:
+        """``_winapi.CreateFile``: a write when the handle can change, make or
+        delete the file, otherwise a read -- the same two checks `open` gets,
+        so the standard library's own reads go on as they did.
+
+        An argument that is not a number counts as every bit set: an event
+        this hook cannot read is a write, not a pass.
+        """
+        name = args[0] if args else None
+        if not isinstance(name, (str, bytes, os.PathLike)):
+            return
+        text = os.fsdecode(name)
+        if text.replace("\\", "/").lower().startswith(_WIN_PIPE_PREFIX):
+            return  # looked at before `_norm`, whose realpath would open the pipe
+        padded = tuple(args) + (None,) * 5
+        access, disposition, flags = padded[1], padded[3], padded[4]
+
+        def bits(value: object) -> int:
+            return value if isinstance(value, int) else -1
+
+        writing = (
+            bool(bits(access) & _WIN_WRITE_ACCESS)
+            or not isinstance(disposition, int)
+            or disposition in _WIN_CREATING
+            or bool(bits(flags) & _WIN_DELETE_ON_CLOSE)
+        )
+        self.check_path(event, text, writing=writing)
+
     def _bind(self, event: str, address: object) -> None:
         """``socket.bind``: an AF_UNIX address is a new entry on disk."""
         if isinstance(address, (str, bytes, os.PathLike)):
@@ -511,6 +570,8 @@ class _Guard:
         elif event == _WIN_SPAWN:
             if self.strict and not self.os_sandbox:
                 self.refuse_process(event, args[1:2])
+        elif event == _WIN_CREATE_FILE:
+            self._create_file(event, args)
         elif event == "sqlite3.connect":
             self._sqlite(event, args[0] if args else None)
         elif event == "socket.bind":

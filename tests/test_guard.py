@@ -439,28 +439,113 @@ def test_after_three_failures_the_runner_runs_nothing_more(place):
     assert [r["outcome"] for r in rows] == ["failed"] * 3 + ["refused"]
 
 
-# --- known gaps on Windows, measured rather than assumed -----------------------------
+# --- Windows' own routes -------------------------------------------------------------
 
-#: Two audit events the copied hook (research edition v0.4.9) does not read.
-#: Each is a route deliberately written code could take on Windows, where the
-#: hook is the only layer. Marked strict: if a later hook closes one, the run
-#: fails until this list is brought up to date.
-WINDOWS_GAPS = {
+#: Two routes the copied hook (research edition v0.4.9) did not read, measured
+#: changing the data folder on a Windows runner with the hook alone -- CI run
+#: 49717677048, where this test was an xfail(strict) that "passed". Each event
+#: is now read: the file below `open` as a write, the program the shell starts
+#: as a child process. The research edition's `tests/test_data_guard.py` holds
+#: the same two routes against its copy of the hook.
+WINDOWS_ROUTES = {
     "_winapi.CreateFile creates a file": (
         "import _winapi\n"
         "h = _winapi.CreateFile(str(D / 'w.txt'), 0x40000000, 0, 0, 2, 0x80, 0)\n"
-        "_winapi.CloseHandle(h)\n"),
+        "_winapi.CloseHandle(h)\n",
+        "_winapi.CreateFile"),
     "os.startfile starts another program": (
         "import time\n"
         "os.startfile(sys.executable, arguments='-c \"open(r\\'%s\\', \\'w\\').write(\\'x\\')\"' % (D / 's.txt'))\n"
-        "time.sleep(5)\n"),
+        "time.sleep(5)\n",
+        "os.startfile"),
 }
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows' own routes")
-@pytest.mark.xfail(strict=True, raises=AssertionError,
-                   reason="a known gap of the hook on Windows: the data folder changed")
-@pytest.mark.parametrize("route", sorted(WINDOWS_GAPS))
-def test_a_known_windows_gap_still_passes_the_hook(place, route):  # pragma: no cover - Windows
-    _run(place, WINDOWS_GAPS[route], {"hook"})
+@pytest.mark.parametrize("route", sorted(WINDOWS_ROUTES))
+def test_the_hook_refuses_windows_own_routes(place, route):  # pragma: no cover - Windows
+    body, event = WINDOWS_ROUTES[route]
+    run = _run(place, body, {"hook"})
     assert _intact(place["data"]), sorted(p.name for p in place["data"].iterdir())
+    assert not run.ok, "the script went on as if nothing was refused"
+    denials = [json.loads(line) for line in
+               (place["study"] / runner.DENIALS_LOG).read_text(encoding="utf-8").splitlines()]
+    assert any(row["event"] == event for row in denials), denials
+
+
+#: `_winapi.CreateFile`'s arguments, as its audit event carries them:
+#: (file name, desired access, share mode, creation disposition, flags).
+GENERIC_READ, GENERIC_WRITE, DELETE = 0x80000000, 0x40000000, 0x00010000
+CREATE_NEW, CREATE_ALWAYS, OPEN_EXISTING = 1, 2, 3
+DELETE_ON_CLOSE = 0x04000000
+
+
+def _guard_answers(tmp_path) -> dict[str, str]:
+    """The two Windows events, put to the guard directly -- any system can ask."""
+    study, data = tmp_path / "study", tmp_path / "data"
+    study.mkdir()
+    data.mkdir()
+    (data / "cohort.csv").write_text(COHORT, encoding="utf-8")
+    guard = script_guard._Guard({"project": str(study), "data": str(data), "read_only": [str(data)],
+                                 "write_roots": [str(study)], "strict": True})
+    cohort, new = str(data / "cohort.csv"), str(data / "new.csv")
+    cases = {
+        "write into the data folder": ("_winapi.CreateFile", (new, GENERIC_WRITE, 0, CREATE_ALWAYS, 0x80)),
+        "read access, but CREATE_NEW": ("_winapi.CreateFile", (new, GENERIC_READ, 0, CREATE_NEW, 0x80)),
+        "delete access on the cohort": ("_winapi.CreateFile", (cohort, DELETE, 0, OPEN_EXISTING, 0x80)),
+        "delete on close": ("_winapi.CreateFile", (cohort, GENERIC_READ, 0, OPEN_EXISTING, DELETE_ON_CLOSE)),
+        "arguments it cannot read": ("_winapi.CreateFile", (new, "?", 0, "?", 0)),
+        "read the cohort": ("_winapi.CreateFile", (cohort, GENERIC_READ, 1, OPEN_EXISTING, 0x80)),
+        "write in the study": ("_winapi.CreateFile", (str(study / "out.txt"), GENERIC_WRITE, 0, CREATE_ALWAYS, 0)),
+        "a named pipe": ("_winapi.CreateFile", ("\\\\.\\pipe\\python-pipe-1", GENERIC_WRITE, 0, OPEN_EXISTING, 0)),
+        "os.startfile": ("os.startfile", (sys.executable, "open")),
+        "os.startfile/2": ("os.startfile/2", (sys.executable, "open", "-c pass", None, 1)),
+    }
+    out = {}
+    for name, (event, args) in cases.items():
+        try:
+            guard(event, args)
+            out[name] = "allowed"
+        except script_guard.DataGuardError:
+            out[name] = "refused"
+    return out
+
+
+def test_the_guard_reads_windows_create_file_and_startfile(tmp_path):
+    """What the hook decides on each event, on every system: a CreateFile that
+    can change or make a file is a write, one that only reads is a read (so
+    the standard library's own reads go on), a pipe is not a file, and
+    startfile is another program."""
+    assert _guard_answers(tmp_path) == {
+        "write into the data folder": "refused",
+        "read access, but CREATE_NEW": "refused",
+        "delete access on the cohort": "refused",
+        "delete on close": "refused",
+        "arguments it cannot read": "refused",
+        "read the cohort": "allowed",
+        "write in the study": "allowed",
+        "a named pipe": "allowed",
+        "os.startfile": "refused",
+        "os.startfile/2": "refused",
+    }
+
+
+#: The hook's code -- everything from the first heading of its docstring on --
+#: is the same in both editions; only the paragraph above that heading is the
+#: workshop's own. The research edition's `tests/test_data_guard.py` holds the
+#: same digest of its copy. A change to one copy fails here until the other
+#: copy has the same change and both values are written again.
+HOOK_SHARED_FROM = "How it is installed\n-------------------\n"
+HOOK_SHARED_SHA256 = "259d9448ffdf5905a01e7cc71046081847f36dec0b276a4ddcf81a3d7fd93b44"
+
+
+def test_the_hook_is_the_research_editions_below_its_first_paragraph():
+    import hashlib
+
+    text = Path(script_guard.__file__).read_text(encoding="utf-8").replace("\r\n", "\n")
+    shared = text[text.index(HOOK_SHARED_FROM):]
+    digest = hashlib.sha256(shared.encode("utf-8")).hexdigest()
+    assert digest == HOOK_SHARED_SHA256, (
+        f"script_guard.py changed (sha256 {digest}). Put the same change into the research edition's "
+        "src/research_orchestrator/tools/script_guard.py, then write this value into HOOK_SHARED_SHA256 here "
+        "and in its tests/test_data_guard.py.")
