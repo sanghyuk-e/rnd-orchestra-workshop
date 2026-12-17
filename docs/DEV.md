@@ -72,6 +72,9 @@ uv run python tests/cohort_checks.py      # 예시 주제 다섯의 숫자(--see
 
 - codex: `codex exec --json --skip-git-repo-check --ephemeral --ignore-user-config --sandbox read-only --cd <연구> --output-schema <파일> -o <파일> -`. 모델은 `state/ai_settings.json` 에 적었을 때만 `--model` 로 넘깁니다(무료 계정이 쓸 수 있는 모델이 공개되어 있지 않음). 사건 흐름에 명령 실행 · 파일 변경이 있으면 그 답을 버립니다.
 - claude: `claude -p --output-format json --json-schema <스키마> --tools "" --strict-mcp-config --disallowedTools "mcp__*" --permission-mode dontAsk --no-session-persistence --setting-sources= --system-prompt <한 줄>`. `--bare` 는 쓰지 않습니다(구독 로그인을 못 읽음). 프로그램의 도움말에 `--no-bare` 가 생기면 그것을 넘깁니다.
+- 로그인 확인: `codex login status` 는 저장된 파일만 읽어 만료된 로그인도 「Logged in using ChatGPT」 로 답합니다(codex-rs rust-v0.174.0 `cli/src/login.rs`). 그래서 「준비」 는 그 답이 ChatGPT 일 때 `codex app-server` 에 `account/read {refreshToken: true}` 를 한 번 더 묻습니다(`cli_find.codex_account` — 모델 호출 없음, 받은 답에서는 계정 종류만 읽음). 묻는 것은 로그인을 새로 받는 일이라 30분에 한 번(`web.ACCOUNT_TTL_S`), 로그인 뒤 · 「다시 확인」 뒤에만, 연구가 도는 동안에는 묻지 않습니다. 실제 호출이 로그인 오류로 끝나면 그 프로그램은 화면에서 로그인이 끝날 때까지 준비되지 않은 것으로 봅니다(`App.note_login_problem`). Claude Code 의 `auth status` 가 토큰을 서버에 확인하는지는 확인하지 못해, Claude 쪽은 실제 호출의 기록만 씁니다.
+- 로그인 오류로 끝난 호출(`outcome: LoginError`)은 기록되지만 연구의 AI 호출 8회에 세지 않습니다(`base.UNCOUNTED`). 기록 번호는 센 것과 무관하게 이어집니다(`calls_made`).
+- 다시 로그인할 때 `codex logout` 을 먼저 돌리지 않습니다: `codex login` 이 시작하면서 남은 로그인을 스스로 지웁니다(`clear_existing_auth_before_login`, rust-v0.174.0).
 - 프롬프트는 늘 stdin 으로 넘깁니다. 명령줄에는 고정된 한 줄과 스키마만 갑니다 — 스키마 설명에 `< > | & ^ % "` 를 쓰지 않습니다(`schemas.FORBIDDEN_CHARS`, 시험이 지킴).
 - 연구용 판에서 복사한 곳은 각 파일 머리에 원본 경로와 커밋을 적었습니다.
 

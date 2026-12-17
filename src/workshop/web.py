@@ -48,6 +48,12 @@ PORT_TRIES = 20
 #: How long what the two programs said about themselves is believed.
 STATUS_TTL_S = 60.0
 
+#: How long Codex's answer to "can this login still be used" is kept. Asking
+#: renews the login with OpenAI's sign-in server, so it is not asked on every
+#: look at the page -- only when nothing is known, after a login, after
+#: 「다시 확인」, and then at most this often.
+ACCOUNT_TTL_S = 30 * 60.0
+
 MAX_BODY = 16 * 1024
 
 _STATIC = {
@@ -115,13 +121,21 @@ class App:
         open_folder: Callable[[Path], bool] = procs.open_folder,
         limits: flow.Limits | None = None,
         data_file: Path | None = None,
+        account_probe: Callable[..., str | None] = cli_find.codex_account,
     ):
         self.home = Path(app_home)
         #: The pretend AI's scenario, or None for the real programs.
         self.fake = fake if fake is not None else fake_scenario(env)
         self.platform = platform
         self._open_folder = open_folder
-        self.desk = flow.Desk(paths.studies_dir(self.home), self._make_agent, data_file=data_file, limits=limits)
+        self.desk = flow.Desk(paths.studies_dir(self.home), self._make_agent, data_file=data_file, limits=limits,
+                              on_login_problem=self.note_login_problem)
+        self._account_probe = account_probe
+        #: Codex's last answer about its login ("ok" / "expired" / None) and when.
+        self._account: tuple[str | None, float] | None = None
+        #: A program whose login a study found unusable: tool -> expired. Kept
+        #: until a login from the page ends, so 「준비」 says what the call said.
+        self._login_problems: dict[str, bool] = {}
         self.token = secrets.token_urlsafe(24)
         self.port = 0
         self._clock = clock
@@ -133,7 +147,7 @@ class App:
         self._lock = threading.Lock()
         # A login that just ended is the one moment the cached answer is known
         # to be stale, so the program is asked again rather than believed.
-        self.logins = login.LoginManager(spawn=spawn, clock=clock, env=env, on_end=self.forget)
+        self.logins = login.LoginManager(spawn=spawn, clock=clock, env=env, on_end=self._login_ended)
         self.idle = idle.IdleWatch(clock, busy=self.busy)
         self._stop: Callable[[], None] | None = None
         self.stopping = False
@@ -187,6 +201,54 @@ class App:
         with self._lock:
             for name in [tool] if tool else list(cli_find.TOOLS):
                 self._tools_at.pop(name, None)
+                if name == "codex":
+                    # Asking again is what 「다시 확인」 is for; Codex can answer for itself.
+                    self._account = None
+                    self._login_problems.pop("codex", None)
+
+    def _login_ended(self, tool: str) -> None:
+        with self._lock:
+            self._login_problems.pop(tool, None)
+        self.forget(tool)
+
+    def note_login_problem(self, tool: str, expired: bool) -> None:
+        """A study's call found ``tool``'s login unusable: 「준비」 stops calling it ready."""
+        if tool not in cli_find.TOOLS:
+            return
+        with self._lock:
+            self._login_problems[tool] = expired
+            self._tools_at.pop(tool, None)
+            if tool == "codex":
+                self._account = ("expired" if expired else None, self._clock())
+
+    def _codex_account(self, path: str) -> str | None:
+        with self._lock:
+            known = self._account
+        if known is not None and self._clock() - known[1] < ACCOUNT_TTL_S:
+            return known[0]
+        if self.desk.running() or self.logins.busy():
+            # Not while a study may be using the login, nor while one is being made.
+            return known[0] if known else None
+        verdict = self._account_probe(path, env=self._env)
+        with self._lock:
+            self._account = (verdict, self._clock())
+        return verdict
+
+    def _usable_now(self, name: str, info: dict) -> dict:
+        """``info`` with a login that is on record but cannot be used marked as such."""
+        if not info["login"]["usable"]:
+            return info
+        with self._lock:
+            problem = self._login_problems.get(name)
+        expired = problem
+        if problem is None and name == "codex":
+            expired = True if self._codex_account(info["path"]) == "expired" else None
+        if expired is None:
+            return info
+        info["login"] = {"state": "expired" if expired else "out",
+                         "text": cli_find.EXPIRED_TEXT if expired else "로그인되어 있지 않습니다",
+                         "plan": "", "usable": False}
+        return info
 
     def tool(self, name: str) -> dict:
         with self._lock:
@@ -202,6 +264,7 @@ class App:
             home=self._user_home,
         )
         info["manual"] = self.manual_path(name)
+        info = self._usable_now(name, info)
         with self._lock:
             self._tools[name] = info
             self._tools_at[name] = self._clock()

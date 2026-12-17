@@ -172,9 +172,58 @@ function drawTool(name, info) {
   row.lines.textContent = printed;
 }
 
+// A study that stopped on a login offers that program's login right where it
+// says so: the same login the 준비 card starts, without sending anyone there.
+let lastStudy = null;
+
+function drawStopLogin() {
+  const box = document.getElementById("stop-login");
+  const study = lastStudy;
+  const tool = study && study.status === "stopped" && study.login ? study.login.tool : "";
+  const info = tool && lastStatus ? lastStatus.tools[tool] : null;
+  box.hidden = !info;
+  if (!info) return;
+  const job = info.job;
+  const running = Boolean(job && job.running);
+  const ready = info.login.usable;
+  const line = document.getElementById("stop-login-line");
+  document.getElementById("stop-login-button").hidden = running || ready;
+  line.hidden = !(running || ready);
+  line.textContent = ready ? "로그인되었습니다. 「연구 시작」으로 연구를 다시 시작해 주십시오."
+                           : "브라우저에서 로그인을 마치면 자동으로 확인합니다.";
+  document.getElementById("stop-login-url").hidden = !(running && job.url);
+  if (running && job.url) document.getElementById("stop-login-link").href = job.url;
+  document.getElementById("stop-login-code").hidden = !(running && (tool === "claude" || job.wants_code));
+}
+
+function stopLoginTool() {
+  return lastStudy && lastStudy.login ? lastStudy.login.tool : "";
+}
+
+async function stopLoginAct(fn) {
+  const error = document.getElementById("stop-login-error");
+  error.hidden = true;
+  try {
+    await fn();
+    await refresh();
+  } catch (err) {
+    error.textContent = err.message;
+    error.hidden = false;
+  }
+}
+
+document.getElementById("stop-login-button").addEventListener("click", () =>
+  stopLoginAct(() => post("/api/login", { tool: stopLoginTool() })));
+document.getElementById("stop-login-code-send").addEventListener("click", () => stopLoginAct(async () => {
+  const input = document.getElementById("stop-login-code-input");
+  await post("/api/login/code", { tool: stopLoginTool(), code: input.value });
+  input.value = "";
+}));
+
 function draw(status) {
   token = status.token;
   lastStatus = status;
+  drawStopLogin();
   drawSettings(status);
   drawStudyForm(status);
   document.getElementById("version-line").textContent = `버전 ${status.version}`;
@@ -616,6 +665,8 @@ function drawStudy(study) {
   stopped.textContent = study.stopped || "";
   stopped.hidden = !study.stopped;
   stopped.dataset.limit = study.limit || "";
+  lastStudy = study;
+  drawStopLogin();
   const detail = document.getElementById("study-detail");
   detail.textContent = study.detail || "";
   detail.hidden = !study.detail;

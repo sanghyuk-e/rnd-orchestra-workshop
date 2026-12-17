@@ -42,7 +42,9 @@ def main() -> int:
         return 0
 
     if tool == "codex" and args == ["login", "status"]:
-        if mine == "ok":
+        # "expired": what the real one says about a login whose refresh token has
+        # run out -- it reads the stored file and never asks the server.
+        if mine in ("ok", "expired"):
             print("Logged in using ChatGPT", file=sys.stderr)
             return 0
         if mine == "api":
@@ -96,7 +98,15 @@ def main() -> int:
         return 0
 
     if tool == "codex" and args[:1] == ["exec"]:
+        if mine == "expired":
+            print(json.dumps({"type": "thread.started", "thread_id": "fake-thread"}))
+            print(json.dumps({"type": "error", "message": CODEX_EXPIRED}))
+            print(f"ERROR: {CODEX_EXPIRED}", file=sys.stderr)
+            return 1
         return codex_exec(folder, state, args)
+
+    if tool == "codex" and args == ["app-server"]:
+        return codex_app_server(mine)
 
     if tool == "claude" and args == ["--help"]:
         print("Usage: claude [options] [command] [prompt]\n  -p, --print  Print response and exit")
@@ -117,6 +127,32 @@ CODEX_USAGE = {"input_tokens": 10453, "cached_input_tokens": 9088, "output_token
 CODEX_LIMIT = ("You've hit your usage limit. Upgrade to Plus to continue using Codex "
                "(https://chatgpt.com/explore/plus), or try again at 9:00 AM.")
 CLAUDE_LIMIT = "You've hit your session limit · resets 5:20pm (Asia/Seoul)"
+
+
+CODEX_EXPIRED = ("Your access token could not be refreshed because your refresh token has expired. "
+                 "Please log out and sign in again.")
+
+
+def codex_app_server(mine: str) -> int:
+    """`codex app-server`: newline-delimited JSON on stdin and stdout, as rust-v0.174.0 speaks it."""
+    for raw in sys.stdin:
+        try:
+            message = json.loads(raw)
+        except ValueError:
+            continue
+        if message.get("id") == 1:
+            if message.get("method") != "initialize":
+                print(json.dumps({"id": 1, "error": {"code": -32600, "message": "Not initialized"}}), flush=True)
+                continue
+            print(json.dumps({"id": 1, "result": {"userAgent": "fake", "codexHome": "/x", "platformFamily": "unix",
+                                                   "platformOs": "macos"}}), flush=True)
+        elif message.get("id") == 2 and message.get("method") == "account/read":
+            if mine == "ok":
+                account = {"type": "chatgpt", "email": "student@example.com", "planType": "free"}
+            else:
+                account = None  # refreshed and refused for good, or never logged in
+            print(json.dumps({"id": 2, "result": {"account": account, "requiresOpenaiAuth": True}}), flush=True)
+    return 0
 
 
 def _value_after(args: list[str], flag: str) -> str | None:

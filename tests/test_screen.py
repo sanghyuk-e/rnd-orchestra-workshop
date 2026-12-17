@@ -359,3 +359,33 @@ def test_the_ai_settings_are_saved_and_read_back(page, running, fake_tools):
     page.get_by_test_id("question").fill("운동과 당뇨")
     page.get_by_test_id("start").click()
     page.get_by_test_id("start-error").get_by_text("준비되지 않았습니다").wait_for()
+
+
+def test_a_study_stopped_by_an_expired_login_offers_the_login_on_the_spot(browser, app_home, fake_tools):
+    """「준비」 said ready; the first call said the login had run out. The stop line says
+    that, a 「로그인」 button is right under it, and the call was not charged."""
+    from workshop.agents import base
+
+    fake_tools.set(codex="expired")
+    server, context, tab, errors = _study_page(browser, app_home, fake_tools, None, platform="darwin",
+                                               account_probe=lambda *_a, **_k: "ok")
+    try:
+        tab.get_by_test_id("badge-codex").get_by_text("준비되었습니다").wait_for()
+        _start(tab)
+        stopped = tab.get_by_test_id("study-stopped")
+        stopped.wait_for(timeout=STUDY_WAIT)
+        assert stopped.inner_text() == base.EXPIRED_TEXT
+        assert "AI 호출 0 / 8회" in tab.get_by_test_id("study-counters").inner_text()
+        button = tab.get_by_test_id("stop-login-button")
+        button.wait_for()
+        tab.get_by_test_id("line-codex").get_by_text("로그인이 만료되었습니다. 다시 로그인해 주십시오").wait_for(
+            timeout=STUDY_WAIT)
+        button.click()
+        tab.get_by_test_id("stop-login-line").get_by_text("브라우저에서 로그인을 마치면 자동으로 확인합니다.").wait_for()
+        fake_tools.finish_codex_login()
+        tab.get_by_test_id("stop-login-line").get_by_text("로그인되었습니다.", exact=False).wait_for(timeout=STUDY_WAIT)
+        assert not button.is_visible()
+    finally:
+        context.close()
+        server.stop()
+    assert errors == [], errors

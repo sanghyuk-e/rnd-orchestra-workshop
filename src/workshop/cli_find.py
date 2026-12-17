@@ -26,6 +26,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -405,6 +406,101 @@ def login_state(tool: str, path: str | os.PathLike, run: Runner = run_quiet,
     if tool == "codex":
         return parse_codex_login(code, out, err)
     return parse_claude_login(code, out, err)
+
+
+# --- whether a Codex login can still be used ------------------------------------
+
+#: The words 「준비」 shows for a login the program still has on record but can no longer use.
+EXPIRED_TEXT = "로그인이 만료되었습니다. 다시 로그인해 주십시오"
+
+ACCOUNT_PROBE_TIMEOUT_S = 20.0
+
+#: ``codex app-server`` speaks newline-delimited JSON over stdin/stdout (no
+#: ``"jsonrpc"`` field). ``account/read`` with ``refreshToken`` makes it refresh
+#: the stored login with OpenAI's sign-in server -- no model, no prompt -- and
+#: then report the account, or none when the refresh was refused for good
+#: (expired, used, revoked). Read from codex-rs at rust-v0.174.0:
+#: app-server-protocol/src/protocol/v2/account.rs (GetAccountParams) and the
+#: test get_account_omits_chatgpt_after_permanent_refresh_failure.
+_PROBE = (
+    {"id": 1, "method": "initialize",
+     "params": {"clientInfo": {"name": "rnd-orchestra-workshop", "title": None, "version": "0.1"}}},
+    {"method": "initialized"},
+    {"id": 2, "method": "account/read", "params": {"refreshToken": True}},
+)
+
+
+def parse_account_reply(line: str) -> str | None:
+    """One stdout line of ``codex app-server``: "ok", "expired", or None when it says nothing about it.
+
+    Only the account's *type* is read. The reply also carries the address the
+    student signed in with, which is not kept.
+    """
+    try:
+        message = json.loads(line)
+    except ValueError:
+        return None
+    if not isinstance(message, dict) or message.get("id") != 2:
+        return None
+    result = message.get("result")
+    if not isinstance(result, dict):
+        return None  # an error reply: the probe could not say
+    account = result.get("account")
+    if account is None:
+        return "expired"
+    if isinstance(account, dict) and account.get("type") == "chatgpt":
+        return "ok"
+    return None
+
+
+def codex_account(path: str | os.PathLike, env: Mapping[str, str] | None = None,
+                  timeout: float = ACCOUNT_PROBE_TIMEOUT_S) -> str | None:
+    """Ask Codex whether its ChatGPT login can still be used: "ok", "expired" or None (could not tell).
+
+    Asked only after `codex login status` has said "Logged in using ChatGPT" --
+    which it says from the stored file alone, so an expired login reads as
+    ready there and fails on the first real call. A refresh that succeeds
+    writes the renewed login back to Codex's own file, as Codex does on its own
+    every few days; this app reads none of it.
+    """
+    import queue
+    import threading
+
+    try:
+        proc = subprocess.Popen([str(path), "app-server"], env=child_env(path, env=env), stdin=subprocess.PIPE,
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, **procs.child_kwargs())
+    except OSError:
+        return None
+    lines: queue.Queue = queue.Queue()
+
+    def read() -> None:
+        assert proc.stdout is not None
+        for raw in iter(proc.stdout.readline, b""):
+            lines.put(raw.decode("utf-8", "replace"))
+        lines.put(None)
+
+    threading.Thread(target=read, name="codex-account", daemon=True).start()
+    answer = None
+    try:
+        assert proc.stdin is not None
+        proc.stdin.write("".join(json.dumps(m) + "\n" for m in _PROBE).encode("utf-8"))
+        proc.stdin.flush()
+        deadline = time.monotonic() + timeout
+        while (left := deadline - time.monotonic()) > 0:
+            try:
+                line = lines.get(timeout=left)
+            except queue.Empty:
+                break
+            if line is None:
+                break
+            if '"id":2' in line.replace(" ", ""):
+                answer = parse_account_reply(line)
+                break
+    except (OSError, ValueError):
+        answer = None
+    finally:
+        procs.kill_tree(proc, grace=2)
+    return answer
 
 
 def tool_version(path: str | os.PathLike, run: Runner = run_quiet,

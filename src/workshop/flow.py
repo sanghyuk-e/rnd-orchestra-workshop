@@ -194,6 +194,8 @@ class Study:
         self.asked: list[dict] = []
         self.runs: list[runner.Run] = []
         self.cancelled = threading.Event()
+        #: Told which program could not use its login, so the 준비 card stops calling it ready.
+        self.on_login_problem: Callable[[str, bool], None] | None = None
         self._lock = threading.Lock()
         self._published = json.dumps(self.state, ensure_ascii=False)
         self._segment: float | None = None
@@ -280,6 +282,13 @@ class Study:
             self._stop(CANCELLED)
         except _Limit as hit:
             self._stop(limit_text(hit.kind, self.limits), limit=hit.kind)
+        except base.LoginError as exc:
+            # Which program, so the page can offer its login right there.
+            tool = str(self.state.get("tool") or "")
+            self.state["login"] = {"tool": tool, "expired": exc.expired}
+            self._stop(exc.text, detail=exc.detail)
+            if self.on_login_problem is not None and tool:
+                self.on_login_problem(tool, exc.expired)
         except base.AgentError as exc:
             self._stop(exc.text, detail=exc.detail)
         except Exception as exc:  # noqa: BLE001 - a fault of the app still ends in words on the page
@@ -405,7 +414,7 @@ class Study:
         if remaining <= 0:
             raise _Limit("study_time")
         record = self.state["stages"][stage]
-        before = base.calls_used(self.folder)
+        before = base.calls_made(self.folder)
         timeout = min(base.CALL_TIMEOUT_S, remaining)
         try:
             # Every stage but the write-up leaves the study's last call to it.
@@ -419,7 +428,7 @@ class Study:
                 raise _Limit("study_time") from None
             raise
         finally:
-            record["calls"] += list(range(before + 1, base.calls_used(self.folder) + 1))
+            record["calls"] += list(range(before + 1, base.calls_made(self.folder) + 1))
             self.save()
         if reply.notice:
             record["notice"] = reply.notice
@@ -567,8 +576,10 @@ class Desk:
 
     def __init__(self, studies_dir: str | os.PathLike, make_agent: Callable[[str], base.Agent], *,
                  data_file: str | os.PathLike | None = None, limits: Limits | None = None,
-                 home: str | os.PathLike | None = None, layers: Collection[str] | None = None):
+                 home: str | os.PathLike | None = None, layers: Collection[str] | None = None,
+                 on_login_problem: Callable[[str, bool], None] | None = None):
         self.studies_dir = Path(studies_dir)
+        self.on_login_problem = on_login_problem
         self.make_agent = make_agent
         self.data_file = Path(data_file) if data_file else paths.data_dir() / "cohort.csv"
         self.limits = limits or Limits()
@@ -605,6 +616,8 @@ class Desk:
                      limits=self.limits, **kwargs)
 
     def _go(self, study: Study) -> None:
+        study.on_login_problem = self.on_login_problem
+
         def work() -> None:
             study.run()
 

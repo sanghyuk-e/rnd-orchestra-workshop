@@ -100,7 +100,24 @@ class StartError(AgentError):
 
 
 class LoginError(AgentError):
-    text = "AI 프로그램에 로그인되어 있지 않습니다. 「준비」에서 로그인한 뒤 다시 시도해 주십시오."
+    """The program is not logged in, or its login can no longer be used.
+
+    ``expired`` when the program said the login has run out -- Codex's
+    "Your access token could not be refreshed because your refresh token has
+    expired. Please log out and sign in again." -- which `codex login status`
+    does not notice: it reads the stored login and never asks the server.
+    """
+
+    text = "AI 프로그램에 로그인되어 있지 않습니다. 아래 「로그인」을 눌러 로그인한 뒤 연구를 다시 시작해 주십시오."
+
+    def __init__(self, detail: str = "", *, expired: bool = False) -> None:
+        super().__init__(detail)
+        self.expired = expired
+        if expired:
+            self.text = EXPIRED_TEXT
+
+
+EXPIRED_TEXT = "로그인이 만료되었습니다. 다시 로그인해 주십시오. 아래 「로그인」을 누른 뒤 연구를 다시 시작하면 됩니다."
 
 
 class LimitError(AgentError):
@@ -143,7 +160,17 @@ _RESETS = re.compile(r"(resets\s+[^.\n]{1,60}|try again at\s+[^.\n]{1,60}|try ag
 #: never the subscription login (see `claude.py`).
 _LOGIN = re.compile(
     r"not logged in|please run /login|invalid api key|run `?(codex|claude) login|"
-    r"authentication_error|oauth token has expired|login required|401 unauthorized",
+    r"authentication_error|oauth token has expired|login required|401 unauthorized|"
+    r"could not be refreshed|refresh token|sign in again",
+    re.IGNORECASE,
+)
+
+#: A login that was there and has run out (or been revoked): the words of
+#: Codex's refresh failures (codex-rs/login/src/auth/manager.rs, rust-v0.174.0)
+#: and Claude Code's expired OAuth token.
+_EXPIRED = re.compile(
+    r"could not be refreshed|refresh token has expired|refresh token was (already used|revoked)|"
+    r"oauth token has expired|token (has )?expired",
     re.IGNORECASE,
 )
 
@@ -165,7 +192,7 @@ def with_raw(exc: AgentError, raw: "RawReply") -> AgentError:
 
 def login_problem_in(text: str) -> LoginError | None:
     if text and _LOGIN.search(text):
-        return LoginError(_clip(text))
+        return LoginError(_clip(text), expired=bool(_EXPIRED.search(text)))
     return None
 
 
@@ -330,12 +357,34 @@ TAIL_CUT_NOTICE = "AI 의 답 끝부분이 형식에 맞지 않아 지우고 나
 # --- the record -------------------------------------------------------------------
 
 
-def calls_used(study_dir: Path) -> int:
+#: Calls the student's allowance is not charged for: the program never got as
+#: far as the AI because its login could not be used. Still written down.
+UNCOUNTED = frozenset({"LoginError"})
+
+
+def _ledger(study_dir: Path) -> list[dict]:
     try:
         lines = (Path(study_dir) / "logs" / LEDGER).read_text(encoding="utf-8").splitlines()
     except OSError:
-        return 0
-    return sum(1 for line in lines if line.strip())
+        return []
+    rows = []
+    for line in lines:
+        if line.strip():
+            try:
+                rows.append(json.loads(line))
+            except ValueError:
+                rows.append({})
+    return rows
+
+
+def calls_made(study_dir: Path) -> int:
+    """Every call written down, counted or not: what the next call is numbered after."""
+    return len(_ledger(study_dir))
+
+
+def calls_used(study_dir: Path) -> int:
+    """The calls a study's allowance is charged for (`MAX_CALLS`)."""
+    return sum(1 for row in _ledger(study_dir) if row.get("outcome") not in UNCOUNTED)
 
 
 def _record(study_dir: Path, entry: dict, prompt: str, raw: RawReply | None) -> None:
@@ -373,7 +422,7 @@ def call(agent: Agent, *, stage: str, instructions: str, prompt: str, study_dir:
         if used >= max_calls:
             raise BudgetExceeded(f"{used} of {max_calls} calls used")
         entry: dict[str, Any] = {
-            "n": used + 1, "stage": stage, "attempt": attempt, "tool": agent.name,
+            "n": calls_made(study_dir) + 1, "stage": stage, "attempt": attempt, "tool": agent.name,
             "at": datetime.now().astimezone().isoformat(timespec="seconds"),
         }
         raw: RawReply | None = None

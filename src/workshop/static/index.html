@@ -99,6 +99,21 @@
       </div>
       <p class="study-status" id="study-status" data-testid="study-status">&nbsp;</p>
       <p class="error stop-line" id="study-stopped" data-testid="study-stopped" role="alert" hidden></p>
+      <div id="stop-login" data-testid="stop-login" hidden>
+        <div class="row">
+          <button type="button" class="btn" id="stop-login-button" data-testid="stop-login-button">로그인</button>
+        </div>
+        <p class="note-line" id="stop-login-line" data-testid="stop-login-line" hidden></p>
+        <p id="stop-login-url" hidden>브라우저가 열리지 않았으면 <a id="stop-login-link" target="_blank" rel="noopener noreferrer">이 주소</a>를 열어 주십시오.</p>
+        <div id="stop-login-code" hidden>
+          <label for="stop-login-code-input">브라우저에 코드가 보이면 여기에 붙여 넣어 주십시오.</label>
+          <div class="row">
+            <input type="text" id="stop-login-code-input" data-testid="stop-login-code" autocomplete="off" spellcheck="false">
+            <button type="button" class="btn" id="stop-login-code-send" data-testid="stop-login-code-send">보내기</button>
+          </div>
+        </div>
+        <p class="error" id="stop-login-error" role="alert" hidden></p>
+      </div>
       <p class="note-line" id="study-counters" data-testid="study-counters">&nbsp;</p>
       <div class="row">
         <button type="button" class="btn quiet" id="open-folder" data-testid="open-folder">연구 폴더 열기</button>
