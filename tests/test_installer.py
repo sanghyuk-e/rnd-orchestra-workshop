@@ -314,3 +314,24 @@ def test_an_installed_venvs_parent_is_the_home_when_the_marker_is_there(tmp_path
     monkeypatch.delenv("WORKSHOP_HOME")
     monkeypatch.setattr(sys, "prefix", str(install / ".venv"))
     assert paths.home() == install
+
+
+def test_an_install_whose_analysis_libraries_do_not_load_does_not_say_it_finished(app_home, monkeypatch, capsys):
+    monkeypatch.setattr(installer, "make_icons", lambda *_a, **_k: (["icon"], ""))
+    monkeypatch.setattr(installer, "warm_libraries", lambda *_a, **_k: (False, 0.1))
+    assert installer.main(["--ai", "none"]) == 1
+    out = capsys.readouterr().out
+    assert "분석 부품을 불러오지 못했습니다" in out
+    assert "설치를 마쳤습니다" not in out
+
+
+def test_the_libraries_are_loaded_once_the_way_a_script_loads_them(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    (tmp_path / "home").mkdir()
+    ok, took = installer.warm_libraries(tmp_path / "app" / "cache" / "matplotlib")
+    assert ok and took >= 0
+    # matplotlib's first-import folder went into the app folder, not the home folder.
+    assert list((tmp_path / "home").iterdir()) == []
+    # Every library an analysis script may import is in the list.
+    assert {m.split(".")[0] for m in installer.WARM_MODULES} >= {
+        "numpy", "pandas", "scipy", "sklearn", "statsmodels", "lifelines", "matplotlib"}

@@ -30,6 +30,7 @@ laptop does not have. `runner.WINDOWS_NOTE` says that to the student.
 
 from __future__ import annotations
 
+import os
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -57,6 +58,66 @@ def package_root() -> Path:
     return Path(__file__).resolve().parent.parent
 
 
+def links_along(path: str | Path, limit: int = 40) -> list[Path]:
+    """Every symbolic link the system follows on the way from ``path`` to the file.
+
+    In the order they are met, each as the path *of the link* (not its target).
+    The installed app's python is ``.venv/bin/python`` -> ``python/cpython-3.12-
+    macos-aarch64-none/bin/python3.12``, and that middle folder is itself a link
+    uv keeps to ``cpython-3.12.16-...``: two links, both inside the home folder.
+    """
+    found: list[Path] = []
+    pending = list(Path(os.path.abspath(path)).parts)
+    current = Path(pending.pop(0))
+    while pending and len(found) < limit:
+        part = pending.pop(0)
+        if part in ("", "."):
+            continue
+        if part == "..":
+            current = current.parent
+            continue
+        step = current / part
+        if step.is_symlink():
+            found.append(step)
+            target = Path(os.readlink(step))
+            if target.is_absolute():
+                current = Path(target.anchor)
+                pending = list(target.parts[1:]) + pending
+            else:
+                pending = list(target.parts) + pending
+        else:
+            current = step
+    return found
+
+
+def _venv_home() -> Path | None:
+    """The ``home`` a virtual environment names in ``pyvenv.cfg``, as written."""
+    try:
+        text = (Path(sys.prefix) / "pyvenv.cfg").read_text(encoding="utf-8")
+    except OSError:
+        return None
+    for line in text.splitlines():
+        key, _, value = line.partition("=")
+        if key.strip() == "home" and value.strip():
+            return Path(value.strip())
+    return None
+
+
+def interpreter_links(executable: str | Path | None = None) -> list[Path]:
+    """The links a script's interpreter is reached through, so they can be followed.
+
+    The seatbelt checks a file against its *resolved* path, which is why the
+    read-backs are the real folders. But to follow a link the system first reads
+    the link itself, at the link's own path -- and a link inside the home folder
+    is denied with the rest of it. So each link on the way is allowed back for
+    its metadata alone: following it, never listing or reading anything there.
+    """
+    from_exe = links_along(executable or sys.executable)
+    home = _venv_home()
+    from_home = links_along(home) if home is not None else []
+    return list(dict.fromkeys([*from_exe, *from_home]))
+
+
 def interpreter_roots() -> list[Path]:
     """The virtual environment and the python it was made from. Commonly under
     the home folder (uv puts the app's python in the app folder), which is why
@@ -76,6 +137,9 @@ class Rules:
     deny_broad: tuple[Path, ...]
     #: Read denied after the read-backs, because each sits inside one.
     deny_read: tuple[Path, ...]
+    #: Links on the way to the interpreter: their metadata alone comes back,
+    #: so the system can follow them (`interpreter_links`).
+    links: tuple[Path, ...] = ()
 
     def payload(self) -> dict:
         """The rules as `script_guard` reads them (it cannot import this module)."""
@@ -109,6 +173,7 @@ def rules(study: str | Path, data: str | Path, *, home: str | Path | None = None
             # interpreter would not start. A layout error, said at once.
             raise ValueError(f"{root} is inside the studies folder {study_path.parent}")
     deny_read = [home_path / name for name in HOME_DENY]
+    links = tuple(link for link in interpreter_links() if not _under(link, study_path.parent))
     return Rules(
         study=study_path,
         data=data_path,
@@ -118,6 +183,7 @@ def rules(study: str | Path, data: str | Path, *, home: str | Path | None = None
         deny_all=(study_path.parent,),
         deny_broad=(home_path,),
         deny_read=tuple(deny_read),
+        links=links,
     )
 
 
@@ -145,7 +211,9 @@ def seatbelt_profile(r: Rules) -> str:
        every write;
     2. deny the home folder for reading, with metadata on the way to each
        folder allowed back (without it the interpreter does not start:
-       measured in the research edition);
+       measured in the research edition), and on each link the interpreter
+       is reached through (without it the installed app's python does not
+       start: measured, ``execvp() ... Operation not permitted``);
     3. allow back, for reading, what a script needs;
     4. deny the other studies, read and write -- *after* the read-backs,
        which may contain them;
@@ -161,6 +229,11 @@ def seatbelt_profile(r: Rules) -> str:
     if walk:
         lines.append("(allow file-read-metadata "
                      + " ".join(f"(path-ancestors {_sb(p)})" for p in walk) + ")")
+    if r.links:
+        # The real folders are the read-backs; a link on the way is named
+        # literally, for its metadata, so that the system can follow it.
+        lines.append("(allow file-read-metadata "
+                     + " ".join(f"(literal {_sb(p)})" for p in r.links) + ")")
     backs = [p for p in r.read_roots if p not in (r.study, r.data)]
     lines.append(f"(allow file-read* {_subpaths(backs)})")
     lines.append(f"(deny file-read* file-write* {_subpaths(r.deny_all)})")

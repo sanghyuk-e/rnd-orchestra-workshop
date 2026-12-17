@@ -289,6 +289,37 @@ def ensure_tool(tool: str, app_home: Path, *, dry_run: bool = False) -> str:
     return f"{label} {ver}"
 
 
+# --- the analysis libraries, loaded once ------------------------------------------
+
+#: What an analysis script imports, loaded once at the end of an install.
+#: Measured on a Mac, in a fresh install: the first import of these took 27.5 s
+#: and the second 2.1 s -- the system looks at every new binary the first time
+#: it is loaded. Paid by a student's first script, that is a quarter of its
+#: 120 seconds; paid here, nobody waits on it in class.
+WARM_MODULES = ("numpy", "pandas", "scipy.stats", "sklearn.linear_model", "sklearn.metrics",
+                "sklearn.model_selection", "statsmodels.api", "lifelines", "matplotlib.pyplot")
+
+
+def warm_libraries(scratch: Path, python: str | Path | None = None) -> tuple[bool, float]:
+    """Import `WARM_MODULES` once in a child. Returns whether it worked and how long it took.
+
+    matplotlib writes a settings folder on its first import, by default in the
+    home folder (``~/.matplotlib``): ``scratch`` -- inside the app folder --
+    takes it instead, so the install still leaves nothing outside its folder.
+    """
+    started = time.monotonic()
+    code = "import matplotlib; matplotlib.use('Agg')\n" + "".join(f"import {m}\n" for m in WARM_MODULES)
+    scratch.mkdir(parents=True, exist_ok=True)
+    env = {**os.environ, "MPLCONFIGDIR": str(scratch), "MPLBACKEND": "Agg"}
+    try:
+        done = subprocess.run([str(python or sys.executable), "-B", "-c", code], stdin=subprocess.DEVNULL, env=env,
+                              capture_output=True, check=False, timeout=15 * 60)
+        ok = done.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        ok = False
+    return ok, round(time.monotonic() - started, 1)
+
+
 # --- the icon -------------------------------------------------------------------
 
 
@@ -540,6 +571,12 @@ def main(argv: list[str] | None = None) -> int:
     if not summary:
         say("  지금은 설치하지 않습니다. 설치 명령을 다시 실행하면 고를 수 있습니다.")
 
+    warm_ok = True
+    if not args.dry_run:
+        say("분석 부품을 한 번 불러 둡니다. 첫 연구가 이 시간을 기다리지 않게 합니다.")
+        warm_ok, took = warm_libraries(app_home / "cache" / "matplotlib")
+        say(f"[time] warm {took}s")
+
     icons: list[str] = previous_icons(app_home)
     icon_problem = ""
     if args.dry_run:
@@ -560,6 +597,10 @@ def main(argv: list[str] | None = None) -> int:
         write_record(app_home, icons, choice)
 
     say()
+    if not warm_ok:
+        # An analysis script imports these; without them no study can run.
+        say("앱은 설치했지만 분석 부품을 불러오지 못했습니다. 설치 명령을 다시 실행해 주십시오.")
+        return 1
     if icon_problem:
         # Without an icon a student has no way in, and "설치를 마쳤습니다" over
         # that would send them looking for something that is not there.

@@ -85,6 +85,8 @@ uv run python tests/cohort_checks.py      # 예시 주제 다섯의 숫자(--see
 - 의존성을 더할 때는 `tests/test_dependencies.py` 의 목록을 함께 고칩니다. C 코드로 파일을 직접 여는 부품(lxml · cffi · pyarrow 등)은 넣지 않습니다.
 - `uv.lock` 은 학생이 받는 uv 와 같은 판으로 만듭니다: `uvx uv@0.13.13 lock`.
 - `script_guard.py` 는 연구용 판의 것을 통째로 복사해 둡니다(머리말만 다름). 연구용 판에서 훅을 고치면 다시 복사하고 `tests/test_guard.py` 를 돌립니다. 부품을 더하면 그 부품이 C 코드로 파일을 여는지 확인하고, 그런 길이 있으면 `tests/test_guard.py` 의 `C_ROUTES` 에 더합니다.
+- 시트벨트는 파일을 **링크를 따라간 뒤의 실제 경로**로 봅니다. 그래서 되돌려 허용하는 읽기 자리는 실제 폴더이고, 인터프리터까지 가는 길의 링크(설치판의 `.venv/bin/python` 과 uv 의 `python/cpython-3.12-…` 별칭)는 그 링크 자체의 메타데이터만 따로 허용합니다(`dataguard.interpreter_links`). 이것이 없으면 집 폴더 안에 설치된 앱에서 스크립트가 한 줄도 돌지 않습니다(`execvp() … Operation not permitted`, `tests/test_installed_layout.py`). 개발 저장소의 python 이 집 폴더 밖(Homebrew)에 있으면 이 길을 밟지 않으므로, 보호 규칙을 고칠 때는 그 시험과 CI 의 「설치한 앱에서 한 바퀴」 를 함께 봅니다.
+- 설치는 끝에 분석 부품을 한 번 불러 둡니다(`installer.warm_libraries`). 새로 받은 부품의 첫 불러오기가 맥에서 27.5초였고, 그것을 학생의 첫 스크립트가 120초 안에서 치르지 않게 합니다.
 - 분석 스크립트는 AI 에게 stdout 을 보내지 않습니다. AI 에게 가는 것은 `results_gate` 가 만드는 것뿐이고, 그것을 넓히는 변경은 `tests/test_no_rows.py` 에 경우를 더합니다.
 - 분석 스크립트를 codex 샌드박스로 돌리지 않습니다. 두 AI · 두 OS 에서 같은 것은 감사 훅 하나입니다.
 - 단계 프롬프트(`src/workshop/prompts/*.md`)에는 꺾쇠로 감싼 자리표를 쓰지 않습니다. 보기는 진짜 값으로 듭니다(`tests/test_prompts.py`). 학생이 읽는 칸은 한국어로 쓰라고 각 프롬프트가 말합니다.
