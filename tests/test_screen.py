@@ -200,7 +200,8 @@ def _study_page(browser, app_home, fake_tools, scenario, **app_kwargs):
 @pytest.fixture
 def study(browser, app_home, fake_tools, request):
     scenario = getattr(request, "param", "ok")
-    server, context, tab, errors = _study_page(browser, app_home, fake_tools, scenario)
+    # A platform named, not this machine's: the Windows line is its own test.
+    server, context, tab, errors = _study_page(browser, app_home, fake_tools, scenario, platform="darwin")
     yield server, tab
     context.close()
     server.stop()
