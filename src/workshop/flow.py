@@ -38,7 +38,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from . import check_numbers, paths, prompts, results_gate, runner, study_api
+from . import check_numbers, paths, procs, prompts, results_gate, runner, study_api
 from . import summary as structure
 from .agents import base
 
@@ -92,6 +92,10 @@ class _Limit(Exception):
     def __init__(self, kind: str) -> None:
         super().__init__(kind)
         self.kind = kind
+
+
+class _Cancelled(Exception):
+    """The app is being turned off: stop where the study stands."""
 
 
 def _now() -> str:
@@ -239,6 +243,8 @@ class Study:
                     self._stop(CANCELLED)
                     break
                 steps[self.state["stage"]]()
+        except _Cancelled:
+            self._stop(CANCELLED)
         except _Limit as hit:
             self._stop(limit_text(hit.kind, self.limits), limit=hit.kind)
         except base.AgentError as exc:
@@ -310,7 +316,12 @@ class Study:
             self._context = prompts.context(self.state["question"], codebook, shape.as_prompt())
         return self._context
 
+    def _check_cancelled(self) -> None:
+        if self.cancelled.is_set():
+            raise _Cancelled()
+
     def _ask(self, stage: str, prompt: str) -> base.Reply:
+        self._check_cancelled()
         remaining = self._remaining()
         if remaining <= 0:
             raise _Limit("study_time")
@@ -374,6 +385,7 @@ class Study:
             for line in results["error"]:
                 self.say(f"         {line}")
             self.save()
+            self._check_cancelled()
             if attempt.ok:
                 break
             if attempt.outcome == "refused" or runner.attempts_left(self.folder) == 0:
@@ -577,11 +589,14 @@ class Desk:
         return with_counts(folder, state)
 
     def stop_all(self, wait: float = 0.0) -> None:
+        """The app is being turned off: every study stops where it stands, and a
+        script that is running is ended rather than left without its clock."""
         with self._lock:
             studies = list(self._live.values())
             threads = list(self._threads.values())
         for study in studies:
             study.cancelled.set()
+        procs.end_children()
         deadline = time.monotonic() + wait
         for thread in threads:
             thread.join(max(0.0, deadline - time.monotonic()))

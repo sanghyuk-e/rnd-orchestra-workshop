@@ -20,6 +20,8 @@
 </header>
 
 <main id="main">
+  <p class="banner" id="fake-banner" data-testid="fake-banner" hidden>가짜 AI 로 진행합니다. AI 를 부르지 않고, 연습용으로 정해 둔 답을 씁니다.</p>
+
   <section class="card" id="ready-card" data-testid="ready-card" aria-labelledby="ready-title">
     <div class="card-head">
       <h2 id="ready-title">준비</h2>
@@ -35,18 +37,80 @@
     </details>
   </section>
 
-  <section class="card" id="steps-card" data-testid="steps-card" aria-labelledby="steps-title">
-    <div class="card-head">
-      <h2 id="steps-title">연구 단계</h2>
-      <span class="badge" data-state="later">준비 중입니다</span>
+  <section class="card" id="ai-card" data-testid="ai-card" aria-labelledby="ai-title">
+    <div class="card-head"><h2 id="ai-title">AI 설정</h2></div>
+    <p class="lead">연구에 쓸 AI 와 모델을 고릅니다. 비워 두면 계정의 기본 모델을 씁니다.</p>
+    <div class="fields">
+      <label for="ai-use">연구에 쓸 AI</label>
+      <select id="ai-use" data-testid="ai-use">
+        <option value="">준비된 것 (Codex 먼저)</option>
+        <option value="codex">Codex</option>
+        <option value="claude">Claude Code</option>
+      </select>
+      <label for="codex-model">Codex 모델</label>
+      <input type="text" id="codex-model" data-testid="codex-model" autocomplete="off" spellcheck="false" placeholder="비워 두면 계정의 기본 모델">
+      <label for="claude-model">Claude Code 모델</label>
+      <input type="text" id="claude-model" data-testid="claude-model" list="claude-models" autocomplete="off" spellcheck="false" placeholder="비워 두면 계정의 기본 모델">
+      <datalist id="claude-models"><option value="sonnet"></option><option value="opus"></option><option value="haiku"></option></datalist>
+      <label for="claude-effort">Claude Code effort</label>
+      <select id="claude-effort" data-testid="claude-effort"></select>
     </div>
-    <p class="lead">준비가 끝나면 이곳에서 질문을 넣고 연구를 진행합니다. 아래 단계는 다음 업데이트에서 열립니다.</p>
-    <ol class="steps">
-      <li><span class="step-name">질문과 설계</span><span class="step-note">질문을 넣으면 AI 가 연구 설계를 제안합니다.</span></li>
-      <li><span class="step-name">분석 코드 작성과 실행</span><span class="step-note">AI 가 쓴 코드를 이 컴퓨터에서 실행합니다.</span></li>
-      <li><span class="step-name">결과 검토</span><span class="step-note">결과를 보고 그대로 정리할지, 방법을 바꿀지 정합니다.</span></li>
-      <li><span class="step-name">정리</span><span class="step-note">결과를 짧은 글로 정리합니다.</span></li>
-    </ol>
+    <div class="row">
+      <button type="button" class="btn" id="ai-save" data-testid="ai-save">저장</button>
+      <span class="saved" id="ai-saved" data-testid="ai-saved" hidden>저장했습니다.</span>
+    </div>
+    <p class="error" id="ai-error" data-testid="ai-error" role="alert" hidden></p>
+    <p class="note-line" id="ai-now" data-testid="ai-now"></p>
+    <details class="more">
+      <summary>자세히</summary>
+      <p>설정은 앱 폴더의 <span class="mono">state/ai_settings.json</span> 에 저장되고, 다음에 시작하는 연구부터 적용됩니다.</p>
+      <p>무료 ChatGPT 계정이 쓸 수 있는 모델은 공개되어 있지 않으므로, 모르면 모델 칸을 비워 두십시오. effort 는 AI 가 한 번에 생각하는 정도이며, 높을수록 오래 걸리고 사용량을 더 씁니다.</p>
+    </details>
+  </section>
+
+  <section class="card" id="study-card" data-testid="study-card" aria-labelledby="study-title">
+    <div class="card-head">
+      <h2 id="study-title">연구</h2>
+      <span class="badge" id="study-badge" data-testid="study-badge" data-state="later">시작 전입니다</span>
+    </div>
+    <p class="lead">질문을 넣고 「연구 시작」을 누르면 AI 가 설계 · 분석 코드 · 결과 검토 · 정리를 차례로 진행합니다.</p>
+    <label for="question">질문</label>
+    <textarea id="question" data-testid="question" rows="3" maxlength="2000" spellcheck="false"></textarea>
+    <p class="note-line">예시 주제를 누르면 질문 칸에 들어갑니다.</p>
+    <div class="examples" id="examples" data-testid="examples"></div>
+    <div class="row">
+      <button type="button" class="btn" id="start" data-testid="start">연구 시작</button>
+    </div>
+    <p class="error" id="start-error" data-testid="start-error" role="alert" hidden></p>
+    <p class="note-line" id="guard-note" data-testid="guard-note"></p>
+    <p class="warn-line" id="windows-note" data-testid="windows-note" hidden></p>
+    <details class="more">
+      <summary>자세히</summary>
+      <p id="guard-details"></p>
+      <p id="limits-line" data-testid="limits-line"></p>
+    </details>
+  </section>
+
+  <section id="progress" data-testid="progress" hidden aria-live="polite">
+    <section class="card" id="study-head" data-testid="study-head">
+      <div class="card-head">
+        <h2 id="study-question" data-testid="study-question">&nbsp;</h2>
+        <span class="badge" id="round-badge" data-testid="round-badge" hidden>&nbsp;</span>
+      </div>
+      <p class="study-status" id="study-status" data-testid="study-status">&nbsp;</p>
+      <p class="error stop-line" id="study-stopped" data-testid="study-stopped" role="alert" hidden></p>
+      <p class="note-line" id="study-counters" data-testid="study-counters">&nbsp;</p>
+      <div class="row">
+        <button type="button" class="btn quiet" id="open-folder" data-testid="open-folder">연구 폴더 열기</button>
+      </div>
+      <p class="error" id="open-error" role="alert" hidden></p>
+      <details class="inner">
+        <summary>자세히</summary>
+        <p class="mono" id="study-path" data-testid="study-path"></p>
+        <p id="study-detail" class="mono" hidden></p>
+      </details>
+    </section>
+    <div id="stages"></div>
   </section>
 
   <section class="card" id="off-card" data-testid="off-card" aria-labelledby="off-title">

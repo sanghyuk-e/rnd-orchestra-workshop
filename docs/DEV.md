@@ -18,7 +18,7 @@
 install.sh  install.ps1      uv 받기 → 이 저장소 받기 → uv sync → python -m workshop.installer
 src/workshop/
   __main__.py                켜기. 이미 켜져 있으면 브라우저만 엽니다
-  web.py                     서버(Host 확인 · POST 토큰) · 상태 · 끄기
+  web.py                     서버(Host 확인 · POST 토큰) · 상태 · 끄기 · 연구 길(/api/study*) · AI 설정(/api/ai-settings)
   idle.py                    30분 규칙(시간을 인자로 받음)
   cli_find.py                codex · claude 찾기, 로그인 상태 읽기, 자식 환경
   login.py                   「로그인」 단추: CLI 의 로그인을 띄우고 주소 · 코드 칸을 중계
@@ -37,7 +37,7 @@ src/workshop/
                              상한 넷(AI 호출 8회 · 실패 3번 · 스크립트 120초 · 연구 20분), study.json, Desk(한 번에 한 연구, 스레드 하나)
   prompts/                   단계 프롬프트 넷(design · code · review · summary .md, 영어) 과 과제 글 만들기
   rehearsal.py               명령줄 입구: flow 를 한 바퀴 돌리고 관문은 choices 로 답함(시험 · CI 가 씀)
-  static/                    index.html  app.js  style.css  icon.png
+  static/                    index.html  app.js  style.css  icon.png — 한 장 화면: 준비 · AI 설정 · 연구(질문 · 예시 다섯 · 단계 카드 넷 · 관문) · 끄기
   assets/                    icon.icns  icon.ico
 tests/                       fake_cli.py 가 codex · claude 를 대신합니다(AI 를 부르지 않음)
 data/                        cohort.csv(합성 5,000명 · 73열) · codebook.md · README.md(예시 주제) · LICENSE(CC BY 4.0)
@@ -55,6 +55,7 @@ uv run pytest -q                          # 단위 + 화면(브라우저가 없�
 uv run playwright install chromium        # 화면 시험용 브라우저, 한 번
 uv run python -m workshop                 # 체크아웃에서 켜기 → <체크아웃>/.dev-home 을 씁니다
 uv run python -m workshop --stop
+uv run python -m workshop --fake [code_broken]  # 화면을 가짜 AI 로 돌려 보기(WORKSHOP_FAKE_AI 와 같음)
 bash install.sh --dry-run                 # 설치가 할 일을 말만 합니다
 uv run pytest -m install -s               # 임시 HOME 에 실제로 설치(약 300 MB 받음)
 uv run python -m workshop.agents          # 가짜 AI 로 한 연구: 설계 → 코드 → 보호 장치 안에서 실행 → 검토 → 정리
@@ -88,3 +89,12 @@ uv run python tests/cohort_checks.py      # 예시 주제 다섯의 숫자(--see
 - 분석 스크립트를 codex 샌드박스로 돌리지 않습니다. 두 AI · 두 OS 에서 같은 것은 감사 훅 하나입니다.
 - 단계 프롬프트(`src/workshop/prompts/*.md`)에는 꺾쇠로 감싼 자리표를 쓰지 않습니다. 보기는 진짜 값으로 듭니다(`tests/test_prompts.py`). 학생이 읽는 칸은 한국어로 쓰라고 각 프롬프트가 말합니다.
 - 연구 흐름의 순서 · 관문 · 상한은 `flow.py` 한 곳에 있습니다. 화면도 명령줄도 그것을 부릅니다.
+
+## 화면과 서버의 연구 길
+
+- `POST /api/study/start {question}` → `flow.Desk.start` 가 스레드 하나에서 연구를 돌리고 바로 답합니다. 화면은 `GET /api/study?id=` 를 돌 때마다 1초, 아니면 3초마다 되묻습니다.
+- `POST /api/study/decide {id, choice}` — 관문의 「그대로 정리」(`write_up`) · 「방법을 바꿔 다시」(`revise`).
+- `GET /api/study/call?id=&n=` — 「AI 에게 보낸 것 보기」. 화면이 이름 붙일 수 있는 것은 연구 id(그 연구 폴더에 `study.json` 이 있어야 함) · 호출 번호 · 그림 파일 이름(`이름.png`, PNG 머리)뿐이고, 경로를 이어 붙이지 않습니다.
+- `POST /api/study/open {id}` — 연구 폴더 열기(Finder · 탐색기).
+- 「끄기」 는 진행 중인 연구를 멈추고, 돌고 있는 스크립트를 `procs.end_children` 로 끝냅니다(스크립트의 시계는 기다리는 스레드의 것이라 앱이 꺼지면 함께 사라지므로).
+- 가짜 AI(`--fake`, `WORKSHOP_FAKE_AI`)일 때는 화면 맨 위에 「가짜 AI 로 진행합니다」 가 늘 보입니다.

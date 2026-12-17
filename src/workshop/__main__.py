@@ -221,7 +221,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--stop", action="store_true", help="end the running app and exit")
     parser.add_argument("--where", action="store_true", help="print the running app's address, if any")
     parser.add_argument("--version", action="store_true")
+    parser.add_argument("--fake", nargs="?", const="ok", metavar="SCENARIO",
+                        help="studies use the pretend AI (rehearsing the page); a scenario of agents.fake optional")
     args = parser.parse_args(argv)
+    if args.fake:
+        # Read by `web.fake_scenario` when the server's App is made.
+        os.environ["WORKSHOP_FAKE_AI"] = args.fake
 
     if args.version:
         print(version())

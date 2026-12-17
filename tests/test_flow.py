@@ -185,3 +185,23 @@ def _wait(check, timeout=90.0):
             return
         time.sleep(0.05)
     raise AssertionError("timed out")
+
+
+def test_turning_the_app_off_ends_a_script_that_is_still_running(tmp_path):
+    """A script's clock is the thread waiting on it; when the app goes, `end_children` ends the script."""
+    import os
+    import sys
+    import threading
+
+    from workshop import procs
+
+    done = {}
+    waiter = threading.Thread(target=lambda: done.update(r=procs.run_tree(
+        [sys.executable, "-c", "import time; time.sleep(60)"], cwd=tmp_path, env=dict(os.environ), timeout=120)))
+    started = time.monotonic()
+    waiter.start()
+    _wait(lambda: procs._LIVE)
+    assert procs.end_children() == 1
+    waiter.join(30)
+    assert not waiter.is_alive() and time.monotonic() - started < 30
+    assert done["r"].exit_code != 0 and not procs._LIVE

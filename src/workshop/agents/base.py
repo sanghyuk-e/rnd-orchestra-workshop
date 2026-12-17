@@ -417,6 +417,57 @@ def _numbers(raw: RawReply | None, started: float) -> dict[str, Any]:
 
 SETTINGS_FILE = "ai_settings.json"
 
+#: What Claude Code's ``--effort`` takes, lowest first. Empty sends none: the account's default.
+EFFORTS = ("", "low", "medium", "high", "xhigh", "max")
+
+_MODEL_NAME = re.compile(r"[A-Za-z0-9._:\-]{0,64}")
+
+#: The two programs a study may use, in the order the app tries them when none is chosen.
+TOOLS = ("codex", "claude")
+
+
+def _saved(app_home: str | os.PathLike | None) -> dict:
+    if app_home is None:
+        return {}
+    try:
+        data = json.loads((Path(app_home) / "state" / SETTINGS_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def chosen_tool(app_home: str | os.PathLike | None) -> str:
+    """The program the student chose for studies, or "" -- whichever is ready."""
+    use = _saved(app_home).get("use")
+    return use if use in TOOLS else ""
+
+
+def save_settings(app_home: str | os.PathLike, *, use: str = "", codex_model: str = "", claude_model: str = "",
+                  claude_effort: str = "") -> str | None:
+    """Write ``state/ai_settings.json``. Returns why not, in the student's words, or None.
+
+    Only names: a model name is letters, digits and ``. _ : -`` (it goes on a
+    command line), and an effort is one of `EFFORTS`. Empty means the account's own
+    default -- the app does not guess what a plan may use.
+    """
+    values = {"use": use.strip(), "codex_model": codex_model.strip(), "claude_model": claude_model.strip(),
+              "claude_effort": claude_effort.strip()}
+    if values["use"] not in ("", *TOOLS):
+        return "알 수 없는 프로그램입니다."
+    for key in ("codex_model", "claude_model"):
+        if not _MODEL_NAME.fullmatch(values[key]):
+            return "모델 이름에는 영문자 · 숫자 · 점 · 밑줄 · 붙임표만 씁니다(64자까지)."
+    if values["claude_effort"] not in EFFORTS:
+        return "알 수 없는 effort 입니다."
+    folder = Path(app_home) / "state"
+    folder.mkdir(parents=True, exist_ok=True)
+    data = {"use": values["use"], "codex": {"model": values["codex_model"]},
+            "claude": {"model": values["claude_model"], "effort": values["claude_effort"]}}
+    tmp = folder / (SETTINGS_FILE + ".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, folder / SETTINGS_FILE)
+    return None
+
 
 def load_settings(app_home: str | os.PathLike | None) -> dict[str, dict[str, str]]:
     """``state/ai_settings.json``: per program, a model and an effort, both optional.
@@ -425,17 +476,15 @@ def load_settings(app_home: str | os.PathLike | None) -> dict[str, dict[str, str
     may use is not published, so the app does not name a model for it.
     """
     out: dict[str, dict[str, str]] = {"codex": {"model": ""}, "claude": {"model": "", "effort": ""}}
-    if app_home is None:
-        return out
-    try:
-        saved = json.loads((Path(app_home) / "state" / SETTINGS_FILE).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return out
+    saved = _saved(app_home)
     for tool, keys in out.items():
-        given = saved.get(tool) if isinstance(saved, dict) else None
+        given = saved.get(tool)
         if isinstance(given, dict):
             for key in keys:
                 value = given.get(key)
-                if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9._:\-]{0,64}", value):
-                    keys[key] = value
+                if not isinstance(value, str) or not _MODEL_NAME.fullmatch(value):
+                    continue
+                if key == "effort" and value not in EFFORTS:
+                    continue
+                keys[key] = value
     return out

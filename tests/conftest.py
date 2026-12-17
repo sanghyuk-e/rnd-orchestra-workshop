@@ -92,12 +92,14 @@ def fake_tools(tmp_path) -> FakeTools:
 class Running:
     """A real server on a real port, with the two fake programs behind it."""
 
-    def __init__(self, app_home: Path, tools: FakeTools, start: int = 0):
+    def __init__(self, app_home: Path, tools: FakeTools, start: int = 0, **app_kwargs):
         import threading
 
         from workshop import web
 
-        self.app = web.App(app_home, env={"PATH": ""}, user_home=tools.user_home)
+        self.opened: list[Path] = []
+        app_kwargs.setdefault("open_folder", lambda folder: self.opened.append(folder) or True)
+        self.app = web.App(app_home, env={"PATH": ""}, user_home=tools.user_home, **app_kwargs)
         self.server = web.bind(self.app, start=start or web.BASE_PORT)
         self.url = web.url_for(self.app.port)
         self.thread = threading.Thread(target=web.serve, args=(self.server, 0.05), daemon=True)

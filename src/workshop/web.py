@@ -8,6 +8,12 @@ page that student has open:
   stops another site's name being pointed at 127.0.0.1 (DNS rebinding);
 * every request that *does* something (a ``POST``) must carry a token the page
   read from this server, in a header another site's script cannot set.
+
+A study runs in a thread of its own (`flow.Desk`), so every request is answered
+at once: the page starts a study, then asks how it stands every second and
+draws `study.json` as the flow writes it. What the page may name is a study's
+folder by its id, an AI call by its number, and a figure by its file name --
+each checked against what is on disk, never joined onto a path as typed.
 """
 
 from __future__ import annotations
@@ -16,16 +22,21 @@ import json
 import logging
 import mimetypes
 import os
+import re
 import secrets
 import sys
 import threading
 import time
+import urllib.parse
 from collections.abc import Callable, Mapping
+from dataclasses import asdict
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import APP_ID, APP_TITLE, cli_find, idle, login, paths, procs, version
+from . import APP_ID, APP_TITLE, cli_find, flow, idle, login, paths, procs, runner, version
+from .agents import base as agent_base
+from .agents.fake import SCENARIOS, FakeAgent
 
 log = logging.getLogger("workshop")
 
@@ -47,6 +58,40 @@ _STATIC = {
     "/static/icon.png": ("icon.png", "image/png"),
 }
 
+#: A figure the page may ask for: what `study_api.save_figure` names one.
+_FIGURE_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,63}\.png")
+
+#: The example topics, numbered under data/README.md's 「예시 주제」 heading:
+#: ``1. **제목** — 질문``.
+_EXAMPLE = re.compile(r"^\d+\.\s+\*\*(?P<title>[^*]+)\*\*\s+—\s+(?P<question>.+?)\s*$")
+
+
+def example_topics(readme: Path | None = None) -> list[dict[str, str]]:
+    """The five example topics as data/README.md lists them -- one source for the guide and the page."""
+    try:
+        text = (readme or paths.data_dir() / "README.md").read_text(encoding="utf-8")
+    except OSError:
+        return []
+    found, inside = [], False
+    for line in text.splitlines():
+        if line.startswith("## "):
+            inside = line.strip() == "## 예시 주제"
+            continue
+        match = _EXAMPLE.match(line) if inside else None
+        if match:
+            found.append({"title": match["title"].strip(), "question": match["question"].strip()})
+    return found
+
+
+def fake_scenario(env: Mapping[str, str] | None = None) -> str | None:
+    """``WORKSHOP_FAKE_AI``: the pretend AI for rehearsing the page, with a scenario
+    when it names one. None means the real programs."""
+    value = (os.environ if env is None else env).get("WORKSHOP_FAKE_AI", "").strip().lower()
+    if not value:
+        return None
+    return value if value in SCENARIOS else "ok"
+
+
 _CSP = (
     "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
     "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
@@ -65,8 +110,18 @@ class App:
         spawn: login.Spawn = login.spawn,
         env: Mapping[str, str] | None = None,
         user_home: Path | None = None,
+        fake: str | None = None,
+        platform: str = sys.platform,
+        open_folder: Callable[[Path], bool] = procs.open_folder,
+        limits: flow.Limits | None = None,
+        data_file: Path | None = None,
     ):
         self.home = Path(app_home)
+        #: The pretend AI's scenario, or None for the real programs.
+        self.fake = fake if fake is not None else fake_scenario(env)
+        self.platform = platform
+        self._open_folder = open_folder
+        self.desk = flow.Desk(paths.studies_dir(self.home), self._make_agent, data_file=data_file, limits=limits)
         self.token = secrets.token_urlsafe(24)
         self.port = 0
         self._clock = clock
@@ -153,7 +208,45 @@ class App:
         return dict(info)
 
     def busy(self) -> bool:
-        return self.logins.busy()
+        return self.logins.busy() or self.desk.running()
+
+    # -- studies ----------------------------------------------------------------
+
+    def _make_agent(self, tool: str) -> agent_base.Agent:
+        if self.fake is not None:
+            return FakeAgent(self.fake)
+        from . import agents
+
+        return agents.make(tool, app_home=self.home, manual=self.manual_path(tool) or None, env=self._env,
+                           home=self._user_home)
+
+    def study_tool(self) -> tuple[str, str]:
+        """The program a new study would use, and why there is none when there is none."""
+        if self.fake is not None:
+            return "fake", ""
+        chosen = agent_base.chosen_tool(self.home)
+        usable = [name for name in cli_find.TOOLS if self.tool(name)["login"]["usable"]]
+        if chosen:
+            if chosen in usable:
+                return chosen, ""
+            return "", f"「AI 설정」에서 고른 {cli_find.LABELS[chosen]} 가 준비되지 않았습니다. 「준비」에서 로그인해 주십시오."
+        if usable:
+            return usable[0], ""
+        return "", "「준비」에서 AI 를 하나 준비해 주십시오."
+
+    def ai_settings(self) -> dict:
+        saved = agent_base.load_settings(self.home)
+        tool, why = self.study_tool()
+        return {
+            "use": agent_base.chosen_tool(self.home),
+            "codex_model": saved["codex"]["model"],
+            "claude_model": saved["claude"]["model"],
+            "claude_effort": saved["claude"]["effort"],
+            "efforts": list(agent_base.EFFORTS),
+            "study_tool": tool,
+            "study_tool_label": "가짜 AI" if tool == "fake" else cli_find.LABELS.get(tool, ""),
+            "why_not": why,
+        }
 
     def install_record(self) -> dict:
         try:
@@ -183,6 +276,13 @@ class App:
             "logs": str(paths.logs_dir(self.home)),
             "icons": [str(item) for item in record.get("icons", []) if isinstance(item, str)],
             "idle_minutes": int(idle.IDLE_TIMEOUT_S // 60),
+            "fake": self.fake is not None,
+            "ai": self.ai_settings(),
+            "examples": example_topics(),
+            "guard": {"note": runner.GUARD_NOTE, "details": runner.GUARD_DETAILS,
+                      "windows": runner.WINDOWS_NOTE if self.platform == "win32" else ""},
+            "limits": asdict(self.desk.limits),
+            "study_running": self.desk.running(),
         }
 
     # -- actions ----------------------------------------------------------------
@@ -322,6 +422,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"token": app.token, "version": version()})
         if path == "/api/status":
             return self._json(app.status())
+        if path.startswith("/api/study"):
+            return self._study_get(path)
         entry = _STATIC.get(path)
         if entry is None:
             return self._refuse(HTTPStatus.NOT_FOUND, "없는 주소입니다.")
@@ -333,6 +435,39 @@ class Handler(BaseHTTPRequestHandler):
         self._send(200, body, content_type or mimetypes.guess_type(name)[0] or "application/octet-stream")
 
     do_HEAD = do_GET  # noqa: N815
+
+    def _query(self) -> dict[str, str]:
+        raw = self.path.split("?", 1)[1] if "?" in self.path else ""
+        return {key: values[0] for key, values in urllib.parse.parse_qs(raw).items() if values}
+
+    def _study_get(self, path: str) -> None:
+        app = self.server.app
+        query = self._query()
+        if path == "/api/study":
+            return self._json({"study": app.desk.view(query.get("id") or None)})
+        folder = app.desk.folder(query.get("id", ""))
+        if folder is None:
+            return self._refuse(HTTPStatus.NOT_FOUND, "그 연구를 찾지 못했습니다.")
+        if path == "/api/study/call":
+            n = query.get("n", "")
+            record = flow.call_record(folder, int(n)) if n.isdigit() and 0 < int(n) < 1000 else None
+            if record is None:
+                return self._refuse(HTTPStatus.NOT_FOUND, "그 호출의 기록이 없습니다.")
+            return self._json({key: record.get(key) for key in ("n", "stage", "attempt", "outcome", "prompt")})
+        if path == "/api/study/figure":
+            name = query.get("name", "")
+            figures = folder / runner.RESULTS_DIR / "figures"
+            target = figures / name
+            if not _FIGURE_NAME.fullmatch(name) or not target.is_file() or target.is_symlink():
+                return self._refuse(HTTPStatus.NOT_FOUND, "그 그림이 없습니다.")
+            try:
+                body = target.read_bytes()
+            except OSError:
+                return self._refuse(HTTPStatus.NOT_FOUND, "그 그림이 없습니다.")
+            if not body.startswith(b"\x89PNG\r\n\x1a\n"):
+                return self._refuse(HTTPStatus.NOT_FOUND, "그 그림이 없습니다.")
+            return self._send(200, body, "image/png")
+        return self._refuse(HTTPStatus.NOT_FOUND, "없는 주소입니다.")
 
     # -- POST -------------------------------------------------------------------
 
@@ -376,6 +511,39 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/login/cancel":
             app.logins.cancel(tool)
             app.forget(tool)
+            return self._json({"ok": True})
+        if path == "/api/ai-settings":
+            problem = agent_base.save_settings(
+                app.home, use=str(data.get("use") or ""), codex_model=str(data.get("codex_model") or ""),
+                claude_model=str(data.get("claude_model") or ""), claude_effort=str(data.get("claude_effort") or ""))
+            if problem:
+                return self._refuse(HTTPStatus.BAD_REQUEST, problem)
+            return self._json({"ok": True, "ai": app.ai_settings()})
+        if path == "/api/study/start":
+            chosen, why = app.study_tool()
+            if not chosen:
+                return self._refuse(HTTPStatus.BAD_REQUEST, why)
+            try:
+                study = app.desk.start(str(data.get("question") or ""), chosen)
+            except agent_base.AgentError as exc:
+                return self._refuse(HTTPStatus.BAD_REQUEST, exc.text)
+            except ValueError as exc:
+                return self._refuse(HTTPStatus.BAD_REQUEST, str(exc))
+            return self._json({"ok": True, "id": study.folder.name})
+        if path == "/api/study/decide":
+            try:
+                app.desk.decide(str(data.get("id") or ""), str(data.get("choice") or ""))
+            except agent_base.AgentError as exc:
+                return self._refuse(HTTPStatus.BAD_REQUEST, exc.text)
+            except ValueError as exc:
+                return self._refuse(HTTPStatus.BAD_REQUEST, str(exc))
+            return self._json({"ok": True})
+        if path == "/api/study/open":
+            folder = app.desk.folder(str(data.get("id") or ""))
+            if folder is None:
+                return self._refuse(HTTPStatus.NOT_FOUND, "그 연구를 찾지 못했습니다.")
+            if not app._open_folder(folder):
+                return self._refuse(HTTPStatus.BAD_REQUEST, "폴더를 열지 못했습니다. 「자세히」의 위치를 직접 열어 주십시오.")
             return self._json({"ok": True})
         return self._refuse(HTTPStatus.NOT_FOUND, "없는 주소입니다.")
 
@@ -422,4 +590,5 @@ def serve(server: _Server, tick_s: float = 20.0) -> None:
     finally:
         done.set()
         app.logins.stop_all()
+        app.desk.stop_all(wait=5)
         server.server_close()

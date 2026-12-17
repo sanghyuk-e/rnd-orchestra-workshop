@@ -177,3 +177,177 @@ def test_a_button_pressed_with_an_old_token_fetches_the_new_one(page, running):
     with page.expect_response(lambda r: r.url.endswith("/api/recheck") and r.status == 200):
         page.get_by_test_id("recheck-codex").click()
     assert not page.get_by_test_id("error-codex").is_visible()
+
+
+# --- a study, on the page, with the fake AI -------------------------------------------
+#
+# The fake answers each stage with a fixed reply; its script really runs on the
+# synthetic cohort under the guard. Nothing calls an AI and nobody logs in.
+
+
+def _study_page(browser, app_home, fake_tools, scenario, **app_kwargs):
+    from conftest import Running
+
+    server = Running(app_home, fake_tools, fake=scenario, **app_kwargs)
+    context = browser.new_context(locale="ko-KR", viewport={"width": 1100, "height": 900})
+    tab = context.new_page()
+    errors: list[str] = []
+    tab.on("pageerror", lambda exc: errors.append(str(exc)))
+    tab.goto(server.url)
+    return server, context, tab, errors
+
+
+@pytest.fixture
+def study(browser, app_home, fake_tools, request):
+    scenario = getattr(request, "param", "ok")
+    server, context, tab, errors = _study_page(browser, app_home, fake_tools, scenario)
+    yield server, tab
+    context.close()
+    server.stop()
+    assert errors == [], errors
+
+
+STUDY_WAIT = 90_000
+
+
+def _start(tab, example: int = 1) -> str:
+    from workshop import web
+
+    tab.get_by_test_id(f"example-{example}").wait_for()
+    tab.get_by_test_id(f"example-{example}").click()
+    question = web.example_topics()[example - 1]["question"]
+    assert tab.get_by_test_id("question").input_value() == question
+    tab.get_by_test_id("start").click()
+    tab.get_by_test_id("study-question").get_by_text(question).wait_for()
+    return question
+
+
+@pytest.mark.parametrize("study", ["ok"], indirect=True)
+def test_a_study_runs_from_an_example_to_its_summary(study):
+    server, tab = study
+    tab.get_by_test_id("fake-banner").wait_for()
+    tab.get_by_test_id("example-5").wait_for()
+    assert tab.get_by_test_id("examples").locator("button").count() == 5
+    assert not tab.get_by_test_id("windows-note").is_visible()
+    question = _start(tab)
+    tab.get_by_test_id("gate-card").wait_for(timeout=STUDY_WAIT)
+    for key in ("design", "code", "review"):
+        assert tab.get_by_test_id(f"stage-badge-{key}").inner_text() == "끝났습니다", key
+    assert tab.get_by_test_id("stage-badge-summary").inner_text() == "기다립니다"
+    assert "AI 호출 1번째" in tab.get_by_test_id("stage-meta-design").inner_text()
+    assert "걸린 시간" in tab.get_by_test_id("stage-meta-code").inner_text()
+    assert "study_api" in tab.get_by_test_id("script").inner_text()
+    assert "auroc_clinical" in tab.get_by_test_id("metrics-1").inner_text()
+    assert "AUROC, clinical model" in tab.get_by_test_id("metrics-1").inner_text()
+    figure = tab.get_by_test_id("figure-roc_curve.png")
+    figure.wait_for()
+    assert tab.wait_for_function("el => el.complete && el.naturalWidth > 0", arg=figure.element_handle())
+    # What was sent: folded until opened, then the whole prompt.
+    assert not tab.get_by_test_id("prompt-design-1").is_visible()
+    tab.get_by_test_id("sent-design").locator("summary").click()
+    sent = tab.get_by_test_id("prompt-design-1")
+    sent.wait_for()
+    assert sent.inner_text().startswith("You are designing one study") and question in sent.inner_text()
+    # The gate: the review and the two choices.
+    gate = tab.get_by_test_id("gate-card")
+    assert "누출" in gate.inner_text() and gate.get_by_test_id("gate-revise").is_visible()
+    gate.get_by_test_id("gate-write-up").click()
+    tab.get_by_test_id("missing-numbers").get_by_text("모두 저장된 숫자에서 찾았습니다").wait_for(timeout=STUDY_WAIT)
+    assert not gate.is_visible()
+    assert tab.get_by_test_id("study-badge").inner_text() == "끝났습니다"
+    assert "AI 호출 4 / 8회" in tab.get_by_test_id("study-counters").inner_text()
+    tab.get_by_test_id("open-folder").click()
+    from conftest import wait_until
+
+    assert wait_until(lambda: len(server.opened) == 1)
+    assert server.opened[0].parent == server.app.home / "studies"
+
+
+@pytest.mark.parametrize("study", ["revise"], indirect=True)
+def test_changing_the_method_at_the_gate_goes_back_to_the_design(study):
+    server, tab = study
+    _start(tab, example=2)
+    gate = tab.get_by_test_id("gate-card")
+    gate.wait_for(timeout=STUDY_WAIT)
+    assert tab.get_by_test_id("review-advice").first.inner_text() == "AI 의 권고: 방법을 바꾸기를 권합니다."
+    gate.get_by_test_id("gate-revise").click()
+    tab.get_by_test_id("round-badge").get_by_text("2번째 설계").wait_for(timeout=STUDY_WAIT)
+    gate.wait_for(timeout=STUDY_WAIT)
+    tab.get_by_test_id("sent-design").locator("summary").click()
+    sent = tab.get_by_test_id("prompt-design-4")
+    sent.wait_for()
+    text = sent.inner_text()
+    assert "Review of the previous round" in text
+    assert "추적 기간이 다르므로 Cox 모형이나 고정 기간 결과로 바꿔 보십시오." in text
+    assert "overclaim (problem)" in text
+    assert "AI 호출 4번째" in tab.get_by_test_id("stage-meta-design").inner_text()
+    gate.get_by_test_id("gate-write-up").click()
+    tab.get_by_test_id("study-badge").get_by_text("끝났습니다").wait_for(timeout=STUDY_WAIT)
+    assert "AI 호출 7 / 8회" in tab.get_by_test_id("study-counters").inner_text()
+
+
+@pytest.mark.parametrize("study", ["code_broken"], indirect=True)
+def test_a_script_that_never_works_stops_after_three_runs_and_says_why(study):
+    from workshop import flow
+
+    server, tab = study
+    _start(tab)
+    stopped = tab.get_by_test_id("study-stopped")
+    stopped.wait_for(timeout=STUDY_WAIT)
+    assert stopped.inner_text() == flow.limit_text("fixes", flow.Limits())
+    assert stopped.get_attribute("data-limit") == "fixes"
+    for n in (1, 2, 3):
+        assert tab.get_by_test_id(f"run-{n}").inner_text().startswith("실패"), n
+        assert tab.get_by_test_id(f"run-error-{n}").inner_text().endswith("KeyError: 'cvd_date'"), n
+    assert tab.get_by_test_id("run-4").count() == 0
+    assert tab.get_by_test_id("stage-badge-code").inner_text() == "멈췄습니다"
+    assert tab.get_by_test_id("stage-badge-review").inner_text() == "기다립니다"
+    assert not tab.get_by_test_id("gate-card").is_visible()
+    assert "AI 호출 2·3·4번째" in tab.get_by_test_id("stage-meta-code").inner_text()
+    assert "코드 실행 실패 3 / 3번" in tab.get_by_test_id("study-counters").inner_text()
+    assert tab.get_by_test_id("start").is_enabled(), "a new study can be started"
+
+
+def test_windows_says_there_is_no_full_boundary(browser, app_home, fake_tools):
+    from workshop import runner
+
+    server, context, tab, errors = _study_page(browser, app_home, fake_tools, "ok", platform="win32")
+    try:
+        note = tab.get_by_test_id("windows-note")
+        note.wait_for()
+        assert note.inner_text() == runner.WINDOWS_NOTE
+        assert note.inner_text().startswith("Windows 에는 완전한 보호 경계가 없습니다.")
+    finally:
+        context.close()
+        server.stop()
+    assert errors == []
+
+
+def test_the_ai_settings_are_saved_and_read_back(page, running, fake_tools):
+    import json
+
+    from workshop.agents import base
+
+    page.get_by_test_id("ai-card").wait_for()
+    now = page.get_by_test_id("ai-now")
+    now.get_by_text("「준비」에서 AI 를 하나 준비해 주십시오.").wait_for()
+    page.get_by_test_id("ai-use").select_option("claude")
+    page.get_by_test_id("claude-model").fill("sonnet")
+    page.get_by_test_id("claude-effort").select_option("high")
+    page.get_by_test_id("ai-save").click()
+    page.get_by_test_id("ai-saved").wait_for()
+    saved = json.loads((running.app.home / "state" / base.SETTINGS_FILE).read_text(encoding="utf-8"))
+    assert saved == {"use": "claude", "codex": {"model": ""}, "claude": {"model": "sonnet", "effort": "high"}}
+    assert "고른 Claude Code 가 준비되지 않았습니다" in now.inner_text()
+    page.reload()
+    page.get_by_test_id("claude-model").wait_for()
+    page.wait_for_function("document.getElementById('claude-model').value === 'sonnet'")
+    assert page.get_by_test_id("claude-effort").input_value() == "high"
+    assert page.get_by_test_id("ai-use").input_value() == "claude"
+    page.get_by_test_id("codex-model").fill("gpt 6; rm -rf")
+    page.get_by_test_id("ai-save").click()
+    page.get_by_test_id("ai-error").get_by_text("모델 이름에는").wait_for()
+    # A study cannot start with no AI ready, and the page says why.
+    page.get_by_test_id("question").fill("운동과 당뇨")
+    page.get_by_test_id("start").click()
+    page.get_by_test_id("start-error").get_by_text("준비되지 않았습니다").wait_for()

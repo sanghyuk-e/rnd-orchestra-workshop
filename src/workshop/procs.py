@@ -20,6 +20,7 @@ import signal
 import socket
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -136,6 +137,23 @@ class Finished:
 TIMED_OUT = 124
 
 
+#: Every process `run_tree` is waiting on right now. The clock that ends one
+#: is the waiting thread's, so when the app itself is turned off that clock
+#: goes with it -- `end_children` is what ends them then.
+_LIVE: set[subprocess.Popen] = set()
+_LIVE_LOCK = threading.Lock()
+
+
+def end_children(grace: float = 2) -> int:
+    """End every process tree `run_tree` started and is still waiting on. Returns how many."""
+    with _LIVE_LOCK:
+        live = list(_LIVE)
+    for proc in live:
+        if proc.poll() is None:
+            kill_tree(proc, grace=grace)
+    return len(live)
+
+
 def run_tree(argv: Sequence[str], *, cwd: str | os.PathLike, env: dict[str, str],
              timeout: float) -> Finished:
     """Run ``argv`` and wait at most ``timeout`` seconds for it.
@@ -150,6 +168,8 @@ def run_tree(argv: Sequence[str], *, cwd: str | os.PathLike, env: dict[str, str]
         list(argv), cwd=str(cwd), env=env, stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, **TEXT_IO, **child_kwargs(),
     )
+    with _LIVE_LOCK:
+        _LIVE.add(proc)
     try:
         out, err = proc.communicate(timeout=timeout)
         timed_out = False
@@ -160,6 +180,9 @@ def run_tree(argv: Sequence[str], *, cwd: str | os.PathLike, env: dict[str, str]
         except subprocess.TimeoutExpired:  # pragma: no cover - a pipe held open by a survivor
             out, err = "", ""
         timed_out = True
+    finally:
+        with _LIVE_LOCK:
+            _LIVE.discard(proc)
     code = TIMED_OUT if timed_out else proc.returncode
     return Finished(code, out or "", err or "", timed_out, round(time.monotonic() - started, 2))
 
@@ -230,6 +253,22 @@ def port_busy(port: int, host: str = "127.0.0.1") -> bool:
     with socket.socket() as sock:
         sock.settimeout(0.4)
         return sock.connect_ex((host, port)) == 0
+
+
+def open_folder(path: str | os.PathLike) -> bool:
+    """Show ``path`` in Finder or Explorer. False when nothing could."""
+    target = str(path)
+    if not os.path.isdir(target):
+        return False
+    if IS_WINDOWS:  # pragma: no cover - Windows
+        with contextlib.suppress(OSError):
+            os.startfile(target)  # noqa: S606 - a folder, opened by Explorer
+            return True
+        return False
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        done = subprocess.run(["/usr/bin/open", target], check=False, capture_output=True, timeout=10)
+        return done.returncode == 0
+    return False
 
 
 def open_browser(url: str) -> bool:

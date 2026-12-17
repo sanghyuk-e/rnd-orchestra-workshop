@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import socket
 
+import pytest
+
 from workshop import paths, procs, web
 
 from conftest import wait_until
@@ -280,3 +282,138 @@ def test_a_refused_post_does_not_poison_the_connection_it_came_on(running):
 def test_a_body_too_large_to_read_ends_the_connection(running):
     status, _ = running.request("/api/recheck", method="POST", body={"pad": "x" * (web.MAX_BODY + 10)})
     assert status == 400
+
+
+# --- a study through the server ---------------------------------------------------------
+
+
+def _fake_running(app_home, fake_tools, scenario="ok", **kwargs):
+    from conftest import Running
+
+    return Running(app_home, fake_tools, fake=scenario, **kwargs)
+
+
+def _wait_status(run, study_id, status):
+    def check():
+        code, body = run.request(f"/api/study?id={study_id}")
+        return code == 200 and body["study"] and body["study"]["status"] == status
+    assert wait_until(check, timeout=90), run.request(f"/api/study?id={study_id}")[1]
+
+
+def test_a_study_is_started_read_back_and_answered_at_its_gate(app_home, fake_tools):
+    run = _fake_running(app_home, fake_tools)
+    try:
+        assert run.request("/api/study")[1] == {"study": None}
+        code, body = run.request("/api/study/start", method="POST", body={"question": "심혈관 질환 예측"})
+        assert code == 200 and body["id"].startswith("study-")
+        study_id = body["id"]
+        _wait_status(run, study_id, "gate")
+        code, call = run.request(f"/api/study/call?id={study_id}&n=1")
+        assert code == 200 and call["stage"] == "design" and "심혈관 질환 예측" in call["prompt"]
+        code, png = run.request(f"/api/study/figure?id={study_id}&name=roc_curve.png")
+        assert code == 200 and png.startswith(b"\x89PNG")
+        assert run.request("/api/study/decide", method="POST", body={"id": study_id, "choice": "write_up"})[0] == 200
+        _wait_status(run, study_id, "done")
+        assert run.request("/api/study")[1]["study"]["id"] == study_id
+        code, again = run.request("/api/study/decide", method="POST", body={"id": study_id, "choice": "write_up"})
+        assert code == 400 and "기다리고 있지 않습니다" in again["error"]
+        assert run.request("/api/study/open", method="POST", body={"id": study_id})[0] == 200
+        assert run.opened == [app_home / "studies" / study_id]
+    finally:
+        run.stop()
+
+
+@pytest.mark.parametrize("query", [
+    "/api/study/call?id=../x&n=1", "/api/study/call?id=nope&n=1",
+    "/api/study/figure?id=nope&name=roc_curve.png",
+])
+def test_a_study_route_names_nothing_outside_a_study(running, query):
+    assert running.request(query)[0] == 404
+
+
+def test_a_figure_or_a_call_is_named_by_rule_not_by_path(app_home, fake_tools):
+    folder = app_home / "studies" / "study-x"
+    (folder / "results" / "figures").mkdir(parents=True)
+    (folder / "study.json").write_text(json.dumps({"schema": 1, "status": "done", "stages": {}}), encoding="utf-8")
+    (folder / "results" / "figures" / "fig.png").write_bytes(b"\x89PNG\r\n\x1a\nxx")
+    (folder / "secret.png").write_bytes(b"\x89PNG\r\n\x1a\nsecret")
+    (folder / "results" / "figures" / "notpng.png").write_bytes(b"GIF89a")
+    run = _fake_running(app_home, fake_tools)
+    try:
+        assert run.request("/api/study/figure?id=study-x&name=fig.png")[0] == 200
+        for name in ("../../secret.png", "..%2F..%2Fsecret.png", "notpng.png", "fig.PNG", "fig.png%00", ""):
+            assert run.request(f"/api/study/figure?id=study-x&name={name}")[0] == 404, name
+        for n in ("0", "-1", "abc", "1000", ""):
+            assert run.request(f"/api/study/call?id=study-x&n={n}")[0] == 404, n
+    finally:
+        run.stop()
+
+
+def test_a_study_cannot_start_without_the_token_or_from_another_site(app_home, fake_tools):
+    run = _fake_running(app_home, fake_tools)
+    try:
+        assert run.request("/api/study/start", method="POST", body={"question": "q"}, token=False)[0] == 403
+        assert run.request("/api/study/start", method="POST", body={"question": "q"},
+                           headers={"Origin": "http://evil.example"})[0] == 403
+        assert not (app_home / "studies").exists() or not any((app_home / "studies").iterdir())
+    finally:
+        run.stop()
+
+
+def test_with_no_ai_ready_a_study_does_not_start_and_says_why(running):
+    code, body = running.request("/api/study/start", method="POST", body={"question": "운동과 당뇨"})
+    assert code == 400 and body["error"] == "「준비」에서 AI 를 하나 준비해 주십시오."
+
+
+def test_the_ai_settings_are_checked_before_they_are_written(running):
+    from workshop.agents import base
+
+    for bad in ({"use": "gpt"}, {"codex_model": "a b"}, {"claude_model": "x;y"}, {"claude_effort": "huge"},
+                {"codex_model": "m" * 65}):
+        code, body = running.request("/api/ai-settings", method="POST", body=bad)
+        assert code == 400, bad
+    assert not (running.app.home / "state" / base.SETTINGS_FILE).exists()
+    code, body = running.request("/api/ai-settings", method="POST",
+                                 body={"use": "codex", "codex_model": "gpt-6-luna", "claude_effort": "max"})
+    assert code == 200 and body["ai"]["use"] == "codex" and body["ai"]["codex_model"] == "gpt-6-luna"
+    assert base.load_settings(running.app.home) == {"codex": {"model": "gpt-6-luna"},
+                                                    "claude": {"model": "", "effort": "max"}}
+
+
+def test_the_examples_on_the_page_are_the_readmes_five():
+    readme = (paths.data_dir() / "README.md").read_text(encoding="utf-8")
+    topics = web.example_topics()
+    assert len(topics) == 5
+    for topic in topics:
+        assert f"**{topic['title']}** — {topic['question']}" in readme
+
+
+def test_the_windows_line_is_the_readmes_and_only_on_windows(app_home, fake_tools):
+    from pathlib import Path
+
+    from workshop import runner
+
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+    assert runner.WINDOWS_NOTE in readme.replace("**", "").replace("`", "")
+    for platform, shown in (("win32", runner.WINDOWS_NOTE), ("darwin", "")):
+        assert web.App(app_home, env={"PATH": ""}, user_home=fake_tools.user_home,
+                       platform=platform).status()["guard"]["windows"] == shown
+
+
+def test_the_fake_ai_is_chosen_by_its_variable_alone():
+    assert web.fake_scenario({}) is None
+    assert web.fake_scenario({"WORKSHOP_FAKE_AI": "1"}) == "ok"
+    assert web.fake_scenario({"WORKSHOP_FAKE_AI": "code_broken"}) == "code_broken"
+
+
+def test_a_running_study_keeps_the_app_from_its_idle_stop(app_home, fake_tools):
+    from workshop.agents.fake import FakeAgent
+
+    app = web.App(app_home, env={"PATH": ""}, user_home=fake_tools.user_home, fake="ok")
+    app.desk.make_agent = lambda tool: FakeAgent(delay=0.5)
+    app.desk.start("심혈관 질환 예측", "fake")
+    try:
+        assert app.busy()
+    finally:
+        app.desk.stop_all(wait=30)
+    assert not app.busy()
